@@ -1,0 +1,56 @@
+name: Release BriansHypervisor
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    strategy:
+      matrix:
+        include:
+          - os: macos-14
+            target: macos-arm64
+            ext: zip
+          - os: ubuntu-latest
+            target: linux-x86_64
+            ext: tar.gz
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build bhv
+        run: cmake --build build -j
+
+      - name: Codesign macOS binary with Hypervisor entitlement
+        if: runner.os == 'macOS'
+        run: codesign --entitlements entitlements.plist --force -s - ./build/bhv
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          STAGE="BriansHypervisor-${{ github.ref_name }}-${{ matrix.target }}"
+          mkdir -p "${STAGE}/examples"
+          cp ./build/bhv "${STAGE}/"
+          cp README.md LICENSE entitlements.plist "${STAGE}/"
+          cp examples/default_vm.json "${STAGE}/examples/"
+          if [ "${{ matrix.ext }}" = "zip" ]; then
+            zip -r "${STAGE}.zip" "${STAGE}"
+          else
+            tar -czvf "${STAGE}.tar.gz" "${STAGE}"
+          fi
+
+      - name: Upload artifact to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: BriansHypervisor-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.ext }}
+          generate_release_notes: true
