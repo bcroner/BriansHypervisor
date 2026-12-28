@@ -3,9 +3,9 @@ class Bhv < Formula
   homepage "https://github.com/bcroner/BriansHypervisor"
   url "https://github.com"
   version "1.0.1"
-  sha256 "8214c9f563ace1fa1362d7c7f4f0b51fe208f7cc202ca127d6f2a3d568d7459e"
+  sha256 "425711879c29ace769eceb5cd4cbd9b050902f84e673480f5dc5341e49455d12"
   license "AGPL-3.0-or-later"
-  head "https://github.com", branch: "main"
+  head "https://github.com/bcroner/BriansHypervisor.git", branch: "main"
 
   depends_on "cmake" => :build
   depends_on :macos
