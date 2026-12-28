@@ -35,5 +35,20 @@ target_include_directories(bhv PRIVATE include)
 target_link_libraries(bhv PRIVATE Threads::Threads)
 
 if(APPLE)
-    target_link_libraries(bhv PRIVATE "-framework Hypervisor" "-framework Cocoa" "-framework QuartzCore" "-Wl,-sectcreate,__TEXT,__info_plist,${CMAKE_SOURCE_DIR}/Info.plist")
+    target_link_libraries(bhv PRIVATE
+        "-framework Hypervisor"
+        "-framework Cocoa"
+        "-framework QuartzCore"
+        "-Wl,-sectcreate,__TEXT,__info_plist,${CMAKE_SOURCE_DIR}/Info.plist"
+    )
+
+    set(APP_BUNDLE "${CMAKE_BINARY_DIR}/BriansHypervisor.app")
+    add_custom_command(TARGET bhv POST_BUILD
+        COMMAND codesign --entitlements "${CMAKE_SOURCE_DIR}/entitlements.plist" --force -s - "$<TARGET_FILE:bhv>"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${APP_BUNDLE}/Contents/MacOS"
+        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:bhv>" "${APP_BUNDLE}/Contents/MacOS/bhv"
+        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_SOURCE_DIR}/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
+        COMMAND codesign --entitlements "${CMAKE_SOURCE_DIR}/entitlements.plist" --force -s - "${APP_BUNDLE}"
+        COMMENT "Packaging and codesigning BriansHypervisor.app with Hypervisor.framework entitlements"
+    )
 endif()
