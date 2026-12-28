@@ -27,6 +27,7 @@ set(SOURCES
 if(APPLE)
     enable_language(OBJCXX)
     list(APPEND SOURCES src/devices/gui_macos.mm)
+    set_source_files_properties(src/devices/gui_macos.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 endif()
 
 add_executable(bhv ${SOURCES})

@@ -28,7 +28,6 @@
 - (void)dealloc {
     delete pixels;
     pixels = nullptr;
-    [super dealloc];
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -82,54 +81,44 @@
 }
 @end
 
-@interface BhvAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate> {
-@public
-    NSWindow* window;
-    BhvDisplayView* view;
-    std::atomic<bool>* vm_running;
-}
+@interface BhvAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@property (nonatomic, strong) NSWindow* window;
+@property (nonatomic, strong) BhvDisplayView* view;
+@property (nonatomic, strong) NSTimer* timer;
+@property (nonatomic, assign) std::atomic<bool>* vmRunning;
 @end
 
 @implementation BhvAppDelegate
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
     (void)notification;
-    [view refreshFrame];
-    [window center];
-    [window makeKeyAndOrderFront:nil];
+    [self.view refreshFrame];
+    [self.window center];
+    [self.window makeKeyAndOrderFront:nil];
     [[NSRunningApplication currentApplication] activateWithOptions:NSApplicationActivateAllWindows];
 
-    NSTimer* timer = [NSTimer timerWithTimeInterval:0.033
-                                            repeats:YES
-                                              block:^(NSTimer* t) {
-        if (!vm_running->load() || ![window isVisible]) {
-            vm_running->store(false);
+    __weak BhvAppDelegate* weakSelf = self;
+    self.timer = [NSTimer scheduledTimerWithTimeInterval:0.033
+                                                 repeats:YES
+                                                   block:^(NSTimer* t) {
+        BhvAppDelegate* strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.vmRunning->load() || ![strongSelf.window isVisible]) {
+            if (strongSelf && strongSelf.vmRunning) strongSelf.vmRunning->store(false);
             [t invalidate];
-            [NSApp stop:nil];
-            NSEvent* dummy = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
-                                                location:NSMakePoint(0, 0)
-                                           modifierFlags:0
-                                               timestamp:0
-                                            windowNumber:0
-                                                 context:nil
-                                                 subtype:0
-                                                   data1:0
-                                                   data2:0];
-            [NSApp postEvent:dummy atStart:YES];
+            [NSApp terminate:nil];
             return;
         }
-        [view refreshFrame];
+        [strongSelf.view refreshFrame];
     }];
-    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
 }
 
 - (void)windowWillClose:(NSNotification*)notification {
     (void)notification;
-    if (vm_running) vm_running->store(false);
+    if (self.vmRunning) self.vmRunning->store(false);
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
     (void)sender;
-    if (vm_running) vm_running->store(false);
+    if (self.vmRunning) self.vmRunning->store(false);
     return NSTerminateNow;
 }
 @end
@@ -158,9 +147,9 @@ void run_gui_window(VirtioGpu& gpu, VirtioInput* input, std::atomic<bool>& vm_ru
         [window makeFirstResponder:view];
 
         BhvAppDelegate* delegate = [[BhvAppDelegate alloc] init];
-        delegate->window = window;
-        delegate->view = view;
-        delegate->vm_running = &vm_running;
+        delegate.window = window;
+        delegate.view = view;
+        delegate.vmRunning = &vm_running;
         [window setDelegate:delegate];
         [NSApp setDelegate:delegate];
 
