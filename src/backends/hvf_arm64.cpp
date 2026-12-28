@@ -15,7 +15,6 @@ public:
             throw std::runtime_error("[BHV] hv_vcpu_create failed (check entitlements)");
         }
         hv_vcpu_set_reg(vcpu_, HV_REG_CPSR, 0x3c5);
-        // Set MPIDR_EL1 affinity 0 to vCPU ID so guest cores identify themselves
         uint64_t mpidr = (1ULL << 31) | (id & 0xFF);
         hv_vcpu_set_sys_reg(vcpu_, HV_SYS_REG_MPIDR_EL1, mpidr);
     }
@@ -27,49 +26,59 @@ public:
     uint32_t id() const override { return id_; }
 
     bool run(VmExit& out_exit) override {
-        hv_return_t ret = hv_vcpu_run(vcpu_);
-        if (ret != HV_SUCCESS) return false;
+        while (true) {
+            hv_return_t ret = hv_vcpu_run(vcpu_);
+            if (ret != HV_SUCCESS) return false;
 
-        out_exit = VmExit{};
-        if (exit_info_->reason == HV_EXIT_REASON_EXCEPTION) {
-            uint64_t syndrome = exit_info_->exception.syndrome;
-            uint32_t ec = (syndrome >> 26) & 0x3F;
+            out_exit = VmExit{};
+            if (exit_info_->reason == HV_EXIT_REASON_EXCEPTION) {
+                uint64_t syndrome = exit_info_->exception.syndrome;
+                uint32_t ec = (syndrome >> 26) & 0x3F;
 
-            if (ec == 0x24 || ec == 0x25) {
-                bool is_write = (syndrome >> 6) & 1;
-                uint32_t srt = (syndrome >> 16) & 0x1F;
-                uint32_t sas = (syndrome >> 22) & 0x3;
+                if (ec == 0x01) {
+                    // Trapped WFI / WFE: advance PC and continue
+                    uint64_t pc = 0;
+                    hv_vcpu_get_reg(vcpu_, HV_REG_PC, &pc);
+                    hv_vcpu_set_reg(vcpu_, HV_REG_PC, pc + 4);
+                    continue;
+                } else if (ec == 0x24 || ec == 0x25) {
+                    bool is_write = (syndrome >> 6) & 1;
+                    uint32_t srt = (syndrome >> 16) & 0x1F;
+                    uint32_t sas = (syndrome >> 22) & 0x3;
 
-                pending_srt_ = srt;
-                out_exit.reason = is_write ? ExitReason::MmioWrite : ExitReason::MmioRead;
-                out_exit.address = exit_info_->exception.physical_address;
-                out_exit.size = 1 << sas;
-                out_exit.is_write = is_write;
+                    pending_srt_ = srt;
+                    out_exit.reason = is_write ? ExitReason::MmioWrite : ExitReason::MmioRead;
+                    out_exit.address = exit_info_->exception.physical_address;
+                    out_exit.size = 1 << sas;
+                    out_exit.is_write = is_write;
 
-                if (is_write && srt < 31) {
-                    uint64_t val = 0;
-                    hv_vcpu_get_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + srt), &val);
-                    out_exit.data = val;
+                    if (is_write && srt < 31) {
+                        uint64_t val = 0;
+                        hv_vcpu_get_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + srt), &val);
+                        out_exit.data = val;
+                    }
+                    uint64_t pc = 0;
+                    hv_vcpu_get_reg(vcpu_, HV_REG_PC, &pc);
+                    hv_vcpu_set_reg(vcpu_, HV_REG_PC, pc + 4);
+                    return true;
+                } else if (ec == 0x16) {
+                    out_exit.reason = ExitReason::Hypercall;
+                    for (int i = 0; i < 4; ++i) {
+                        hv_vcpu_get_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + i), &out_exit.args[i]);
+                    }
+                    out_exit.data = out_exit.args[0];
+                    return true;
                 }
-                uint64_t pc = 0;
-                hv_vcpu_get_reg(vcpu_, HV_REG_PC, &pc);
-                hv_vcpu_set_reg(vcpu_, HV_REG_PC, pc + 4);
+            } else if (exit_info_->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
+                out_exit.reason = ExitReason::InterruptWindow;
                 return true;
-            } else if (ec == 0x16) {
-                out_exit.reason = ExitReason::Hypercall;
-                for (int i = 0; i < 4; ++i) {
-                    hv_vcpu_get_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + i), &out_exit.args[i]);
-                }
-                out_exit.data = out_exit.args[0];
-                return true;
+            } else if (exit_info_->reason == HV_EXIT_REASON_CANCELED) {
+                continue;
             }
-        } else if (exit_info_->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
-            out_exit.reason = ExitReason::InterruptWindow;
+
+            out_exit.reason = ExitReason::Shutdown;
             return true;
         }
-
-        out_exit.reason = ExitReason::Shutdown;
-        return true;
     }
 
     void complete_mmio_read(uint64_t value) override {
@@ -103,6 +112,7 @@ public:
     }
 
     void inject_irq(uint32_t irq_line) override {
+        (void)irq_line;
         hv_vcpu_set_pending_interrupt(vcpu_, HV_INTERRUPT_TYPE_IRQ, true);
     }
 

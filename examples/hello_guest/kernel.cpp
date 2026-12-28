@@ -335,7 +335,7 @@ char read_next_char_dual() {
         if ((*UART_FR & (1 << 4)) == 0) {
             return static_cast<char>(*UART_DR & 0xFF);
         }
-        asm volatile("yield");
+        for (volatile int d = 0; d < 5000; ++d) {}
     }
 }
 
