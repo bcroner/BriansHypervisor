@@ -1,5 +1,6 @@
 #ifdef __APPLE__
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 #include "bhv/gpu.hpp"
 #include <vector>
 #include <algorithm>
@@ -10,6 +11,7 @@
     bhv::VirtioInput* input;
     std::vector<uint32_t>* pixels;
 }
+- (void)refreshFrame;
 @end
 
 @implementation BhvDisplayView
@@ -17,6 +19,8 @@
     self = [super initWithFrame:frameRect];
     if (self) {
         pixels = new std::vector<uint32_t>();
+        self.wantsLayer = YES;
+        self.layer.magnificationFilter = kCAFilterNearest;
     }
     return self;
 }
@@ -50,8 +54,7 @@
 - (void)mouseDown:(NSEvent*)event { [self sendMouse:event btn:0x110 val:1]; }
 - (void)mouseUp:(NSEvent*)event { [self sendMouse:event btn:0x110 val:0]; }
 
-- (void)drawRect:(NSRect)dirtyRect {
-    (void)dirtyRect;
+- (void)refreshFrame {
     if (!gpu || !pixels) return;
     gpu->copy_framebuffer(*pixels);
     uint32_t w = gpu->width();
@@ -66,8 +69,7 @@
     if (ctx) {
         CGImageRef img = CGBitmapContextCreateImage(ctx);
         if (img) {
-            CGContextRef nsCtx = [[NSGraphicsContext currentContext] CGContext];
-            CGContextDrawImage(nsCtx, self.bounds, img);
+            self.layer.contents = (__bridge id)img;
             CGImageRelease(img);
         }
         CGContextRelease(ctx);
@@ -87,17 +89,17 @@
 @implementation BhvAppDelegate
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
     (void)notification;
+    [view refreshFrame];
     [window center];
     [window makeKeyAndOrderFront:nil];
-    [window orderFrontRegardless];
-    [NSApp activateIgnoringOtherApps:YES];
+    [[NSRunningApplication currentApplication] activateWithOptions:NSApplicationActivateAllWindows];
 
-    [NSTimer scheduledTimerWithTimeInterval:0.033
-                                     repeats:YES
-                                       block:^(NSTimer* timer) {
+    NSTimer* timer = [NSTimer timerWithTimeInterval:0.033
+                                            repeats:YES
+                                              block:^(NSTimer* t) {
         if (!vm_running->load() || ![window isVisible]) {
             vm_running->store(false);
-            [timer invalidate];
+            [t invalidate];
             [NSApp stop:nil];
             NSEvent* dummy = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
                                                 location:NSMakePoint(0, 0)
@@ -111,8 +113,9 @@
             [NSApp postEvent:dummy atStart:YES];
             return;
         }
-        [view setNeedsDisplay:YES];
+        [view refreshFrame];
     }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
 }
 
 - (void)windowWillClose:(NSNotification*)notification {
@@ -120,9 +123,10 @@
     if (vm_running) vm_running->store(false);
 }
 
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
     (void)sender;
-    return YES;
+    if (vm_running) vm_running->store(false);
+    return NSTerminateNow;
 }
 @end
 
