@@ -95,6 +95,7 @@ public:
 
     bool get_regs(RegState& out_regs) const override {
         hv_vcpu_get_reg(vcpu_, HV_REG_PC, &out_regs.pc);
+        hv_vcpu_get_sys_reg(vcpu_, HV_SYS_REG_SP_EL1, &out_regs.sp);
         hv_vcpu_get_reg(vcpu_, HV_REG_CPSR, &out_regs.flags);
         for (int i = 0; i < 31; ++i) {
             hv_vcpu_get_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + i), &out_regs.gpr[i]);
@@ -104,6 +105,7 @@ public:
 
     bool set_regs(const RegState& regs) override {
         hv_vcpu_set_reg(vcpu_, HV_REG_PC, regs.pc);
+        if (regs.sp != 0) hv_vcpu_set_sys_reg(vcpu_, HV_SYS_REG_SP_EL1, regs.sp);
         if (regs.flags != 0) hv_vcpu_set_reg(vcpu_, HV_REG_CPSR, regs.flags);
         for (int i = 0; i < 31; ++i) {
             hv_vcpu_set_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + i), regs.gpr[i]);

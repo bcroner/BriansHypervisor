@@ -6,6 +6,9 @@
 _start:
     // Save X0 (DTB GPA passed by BriansHypervisor)
     mov x19, x0
+    movz x1, #0x0000
+    movk x1, #0x43F0, lsl #16
+    mov sp, x1
 
     // Zero BSS
     ldr x1, =__bss_start
