@@ -9,6 +9,9 @@ _start:
     movz x1, #0x0000
     movk x1, #0x43F0, lsl #16
     mov sp, x1
+    mov x2, #(3 << 20)
+    msr cpacr_el1, x2
+    isb
 
     // Zero BSS
     ldr x1, =__bss_start
