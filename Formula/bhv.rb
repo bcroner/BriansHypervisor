@@ -3,7 +3,7 @@ class Bhv < Formula
   homepage "https://github.com/bcroner/BriansHypervisor"
   url "https://github.com"
   version "1.0.1"
-  sha256 "4bb75db2e02aba8567468ac1e0157251954ad8da4941c8616791e396c0d6c109"
+  sha256 "8214c9f563ace1fa1362d7c7f4f0b51fe208f7cc202ca127d6f2a3d568d7459e"
   license "AGPL-3.0-or-later"
   head "https://github.com", branch: "main"
 
