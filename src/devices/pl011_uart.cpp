@@ -2,10 +2,13 @@
 #include <iostream>
 #include <unistd.h>
 #include <fcntl.h>
+#include <signal.h>
 
 namespace bhv {
 
 Pl011Uart::Pl011Uart(const std::string& tty_path) {
+    signal(SIGTTIN, SIG_IGN);
+    signal(SIGTTOU, SIG_IGN);
     if (!tty_path.empty()) {
         int fd = ::open(tty_path.c_str(), O_RDWR | O_NOCTTY);
         if (fd >= 0) {
