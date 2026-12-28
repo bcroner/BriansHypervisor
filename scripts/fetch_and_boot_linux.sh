@@ -5,8 +5,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GUEST_DIR="${ROOT}/guests/linux-arm64"
 mkdir -p "${GUEST_DIR}"
 
-ALPINE_VER="3.21.3"
-ALPINE_BASE="https://alpinelinux.org{ALPINE_VER}"
+MIRROR="dl-cdn.alpinelinux.org"
+ALPINE_BASE=$(printf "https://%s/alpine/v3.21/releases/aarch64/netboot" "$MIRROR")
 
 echo "=== Fetching ARM64 Linux Kernel (vmlinuz-virt) & initramfs ==="
 if [ ! -f "${GUEST_DIR}/vmlinuz-virt" ]; then
