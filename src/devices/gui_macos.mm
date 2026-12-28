@@ -46,7 +46,7 @@
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(
         pixels.data(), w, h, 8, w * 4, cs,
-        kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little
+        static_cast<uint32_t>(kCGImageAlphaNoneSkipFirst) | static_cast<uint32_t>(kCGBitmapByteOrder32Little)
     );
     if (ctx) {
         CGImageRef img = CGBitmapContextCreateImage(ctx);

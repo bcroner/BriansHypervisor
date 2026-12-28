@@ -204,7 +204,7 @@ int main(int argc, char** argv) {
                             val = input->read(a - bhv::VirtioInput::MMIO_BASE);
                         else if (a >= bhv::GicV2::GICD_BASE && a < bhv::GicV2::GICD_BASE + bhv::GicV2::GICD_SIZE)
                             val = gic.read_dist(a - bhv::GicV2::GICD_BASE);
-                        else if (a >= bhv::GicV2::GICC_BASE && a < bhv::GicV2::GICC_BASE + bhv::GICC_SIZE)
+                        else if (a >= bhv::GicV2::GICC_BASE && a < bhv::GicV2::GICC_BASE + bhv::GicV2::GICC_SIZE)
                             val = gic.read_cpu(cpu_id, a - bhv::GicV2::GICC_BASE);
                         vcpu->complete_mmio_read(val);
                     } else if (exit_info.reason == bhv::ExitReason::Hypercall) {
