@@ -244,6 +244,8 @@ int main(int argc, char** argv) {
                         );
                         vcpu->set_gpr(0, static_cast<uint64_t>(psci_ret));
                         if (static_cast<uint32_t>(exit_info.args[0]) == bhv::PsciController::CPU_OFF) break;
+                    } else if (exit_info.reason == bhv::ExitReason::InterruptWindow) {
+                        gic.assert_irq(27, cpu_id);
                     } else if (exit_info.reason == bhv::ExitReason::Halt || exit_info.reason == bhv::ExitReason::Shutdown) {
                         vm_running.store(false);
                         break;
