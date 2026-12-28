@@ -245,7 +245,7 @@ int main(int argc, char** argv) {
                     }
 
                     if (cpu_id == 0 && gdb) {
-                        RegState cur{};
+                        bhv::RegState cur{};
                         vcpu->get_regs(cur);
                         if (gdb->should_break(cur.pc)) {
                             gdb->handle_stop(*vcpu, vm_running);
