@@ -21,9 +21,10 @@ constexpr uint16_t ABS_Y = 0x01;
 
 VirtioInput::VirtioInput(GuestMemory& mem) : mem_(mem) {}
 
-void VirtioInput::push_key(uint16_t linux_keycode, bool pressed) {
+void VirtioInput::push_key(uint16_t linux_keycode, bool pressed, uint8_t ascii) {
     std::lock_guard<std::mutex> lock(ev_mtx_);
-    pending_events_.push_back({EV_KEY, linux_keycode, pressed ? 1U : 0U});
+    uint32_t val = (pressed ? 1U : 0U) | (static_cast<uint32_t>(ascii) << 16);
+    pending_events_.push_back({EV_KEY, linux_keycode, val});
     pending_events_.push_back({EV_SYN, SYN_REPORT, 0});
     flush_events_to_guest();
 }

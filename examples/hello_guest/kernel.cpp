@@ -7,8 +7,9 @@ namespace {
 volatile uint32_t* const UART_DR = reinterpret_cast<volatile uint32_t*>(0x09000000);
 volatile uint32_t* const UART_FR = reinterpret_cast<volatile uint32_t*>(0x09000018);
 
-constexpr uint64_t VIRTIO_GPU_BASE = 0x0B000000;
-constexpr uint64_t VIRTIO_NET_BASE = 0x0C000000;
+constexpr uint64_t VIRTIO_GPU_BASE   = 0x0B000000;
+constexpr uint64_t VIRTIO_NET_BASE   = 0x0C000000;
+constexpr uint64_t VIRTIO_INPUT_BASE = 0x0D000000;
 
 constexpr uint32_t FB_W = 800;
 constexpr uint32_t FB_H = 600;
@@ -89,7 +90,7 @@ bool g_gpu_active = false;
 
 uint32_t g_cursor_x = MARGIN_X;
 uint32_t g_cursor_y = MARGIN_Y;
-uint32_t g_fg_color = 0xFF38BDF8U; // Sky cyan
+uint32_t g_fg_color = 0xFF38BDF8U;
 
 void gpu_send_cmd(const void* cmd, uint32_t cmd_len) {
     mem_copy(g_gpu_cmd_buf, cmd, cmd_len);
@@ -132,9 +133,7 @@ void fb_draw_char(char c) {
     if (c == '\n') {
         g_cursor_x = MARGIN_X;
         g_cursor_y += CELL_H;
-        if (g_cursor_y + CELL_H >= FB_H - 16) {
-            fb_clear_screen();
-        }
+        if (g_cursor_y + CELL_H >= FB_H - 16) fb_clear_screen();
         return;
     }
     if (c == '\b' || c == 0x7F) {
@@ -171,9 +170,7 @@ void fb_draw_char(char c) {
     if (g_cursor_x + CELL_W >= FB_W - 16) {
         g_cursor_x = MARGIN_X;
         g_cursor_y += CELL_H;
-        if (g_cursor_y + CELL_H >= FB_H - 16) {
-            fb_clear_screen();
-        }
+        if (g_cursor_y + CELL_H >= FB_H - 16) fb_clear_screen();
     }
 }
 
@@ -222,6 +219,53 @@ void init_gpu() {
 
     g_gpu_active = true;
     fb_clear_screen();
+}
+
+struct VirtioInputEvent {
+    uint16_t type;
+    uint16_t code;
+    uint32_t value;
+};
+
+SimpleVirtqueue g_input_vq;
+alignas(64) VirtioInputEvent g_input_events[64];
+uint16_t g_input_last_used = 0;
+bool g_input_ready = false;
+
+void init_virtio_input() {
+    if (*mmio32(VIRTIO_INPUT_BASE, 0x000) != 0x74726976) return;
+    *mmio32(VIRTIO_INPUT_BASE, 0x070) = 0;
+    *mmio32(VIRTIO_INPUT_BASE, 0x070) = 1 | 2 | 4;
+    setup_virtio_queue(VIRTIO_INPUT_BASE, 0, g_input_vq);
+
+    for (uint16_t i = 0; i < 64; ++i) {
+        g_input_vq.desc[i] = {reinterpret_cast<uint64_t>(&g_input_events[i]), sizeof(VirtioInputEvent), 2, 0};
+        g_input_vq.avail.ring[i] = i;
+    }
+    g_input_vq.avail.idx = 64;
+    *mmio32(VIRTIO_INPUT_BASE, 0x050) = 0;
+    g_input_ready = true;
+}
+
+char poll_virtio_input_char() {
+    if (!g_input_ready) return 0;
+    while (g_input_last_used != g_input_vq.used.idx) {
+        uint16_t slot = g_input_last_used % 64;
+        uint32_t desc_id = g_input_vq.used.ring[slot].id & 63;
+        VirtioInputEvent ev = g_input_events[desc_id];
+
+        uint16_t avail_slot = g_input_vq.avail.idx % 64;
+        g_input_vq.avail.ring[avail_slot] = static_cast<uint16_t>(desc_id);
+        g_input_vq.avail.idx++;
+        g_input_last_used++;
+
+        // EV_KEY (type == 1) with key-down (low 16 bits == 1) and ASCII in upper 16 bits
+        if (ev.type == 1 && (ev.value & 0xFFFFU) == 1) {
+            char ascii = static_cast<char>((ev.value >> 16) & 0x7F);
+            if (ascii != 0) return ascii;
+        }
+    }
+    return 0;
 }
 
 SimpleVirtqueue g_net_rx_vq;
@@ -283,11 +327,16 @@ bool str_eq(const char* a, const char* b) {
     return *a == '\0' && *b == '\0';
 }
 
-char uart_getc_blocking() {
-    while ((*UART_FR & (1 << 4)) != 0) {
+char read_next_char_dual() {
+    while (true) {
+        char hid_ch = poll_virtio_input_char();
+        if (hid_ch != 0) return hid_ch;
+
+        if ((*UART_FR & (1 << 4)) == 0) {
+            return static_cast<char>(*UART_DR & 0xFF);
+        }
         asm volatile("yield");
     }
-    return static_cast<char>(*UART_DR & 0xFF);
 }
 
 volatile uint32_t g_cpus_online = 1;
@@ -306,6 +355,7 @@ extern "C" void secondary_main(uint64_t cpu_id) {
 extern "C" void guest_main(uint64_t dtb_gpa) {
     g_saved_dtb = dtb_gpa;
     init_gpu();
+    init_virtio_input();
 
     uint64_t sec_pc = reinterpret_cast<uint64_t>(&secondary_entry);
     for (uint32_t cpu = 1; cpu < 4; ++cpu) {
@@ -317,9 +367,8 @@ extern "C" void guest_main(uint64_t dtb_gpa) {
     console_puts(" BRIANSHYPERVISOR INTERACTIVE GUEST OS   \n");
     console_puts("=========================================\n");
     console_puts("SMP CORES ONLINE: 4 (ARM64 EL1 + PSCI)\n");
-    console_puts("DTB GPA IN X0   : ");
-    console_put_hex(dtb_gpa);
-    console_puts("\nTYPE 'HELP' FOR COMMANDS.\n\n");
+    console_puts("INPUT: UART + VIRTIO-HID GUI KEYBOARD\n");
+    console_puts("TYPE 'HELP' IN GUI WINDOW OR TERMINAL.\n\n");
 
     const uint32_t palette[4] = {0xFF38BDF8U, 0xFF4ADE80U, 0xFFFBBF24U, 0xFFF8FAFCU};
     uint32_t color_idx = 0;
@@ -330,7 +379,7 @@ extern "C" void guest_main(uint64_t dtb_gpa) {
         size_t len = 0;
 
         while (true) {
-            char ch = uart_getc_blocking();
+            char ch = read_next_char_dual();
             if (ch == '\r' || ch == '\n') {
                 console_puts("\n");
                 line[len] = '\0';

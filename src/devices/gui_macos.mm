@@ -34,11 +34,15 @@
 - (BOOL)acceptsFirstResponder { return YES; }
 
 - (void)keyDown:(NSEvent*)event {
-    if (input) input->push_key(static_cast<uint16_t>([event keyCode]), true);
+    if (input) {
+        NSString* chars = [event characters];
+        uint8_t ascii = ([chars length] > 0) ? static_cast<uint8_t>([chars characterAtIndex:0] & 0x7F) : 0;
+        input->push_key(static_cast<uint16_t>([event keyCode]), true, ascii);
+    }
 }
 
 - (void)keyUp:(NSEvent*)event {
-    if (input) input->push_key(static_cast<uint16_t>([event keyCode]), false);
+    if (input) input->push_key(static_cast<uint16_t>([event keyCode]), false, 0);
 }
 
 - (void)sendMouse:(NSEvent*)event btn:(uint16_t)btn val:(int32_t)val {

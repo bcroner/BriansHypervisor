@@ -27,7 +27,7 @@ public:
     uint64_t read(uint64_t offset);
     void write(uint64_t offset, uint64_t value);
 
-    void push_key(uint16_t linux_keycode, bool pressed);
+    void push_key(uint16_t keycode, bool pressed, uint8_t ascii = 0);
     void push_pointer(uint32_t abs_x, uint32_t abs_y, uint16_t btn_code, int32_t btn_val);
     bool has_irq() const { return (interrupt_status_ & 1) != 0; }
 
