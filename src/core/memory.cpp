@@ -5,6 +5,10 @@
 
 #ifdef __APPLE__
 #include <Hypervisor/Hypervisor.h>
+#elif defined(__linux__)
+namespace bhv {
+void kvm_map_memory(uint32_t slot, uint64_t gpa, uint64_t size, void* hva);
+}
 #endif
 
 namespace bhv {
@@ -24,6 +28,8 @@ GuestMemory::GuestMemory(uint64_t gpa_base, size_t size)
         munmap(host_mem_, size_);
         throw std::runtime_error("[BHV] hv_vm_map failed");
     }
+#elif defined(__linux__)
+    kvm_map_memory(0, gpa_base_, size_, host_mem_);
 #endif
 }
 
@@ -42,4 +48,4 @@ bool GuestMemory::load_binary(uint64_t offset, const void* data, size_t len) {
     return true;
 }
 
-} // namespace bhv
+}

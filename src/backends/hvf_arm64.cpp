@@ -37,6 +37,7 @@ public:
                 uint32_t srt = (syndrome >> 16) & 0x1F;
                 uint32_t sas = (syndrome >> 22) & 0x3;
 
+                pending_srt_ = srt;
                 out_exit.reason = is_write ? ExitReason::MmioWrite : ExitReason::MmioRead;
                 out_exit.address = exit_info_->exception.physical_address;
                 out_exit.size = 1 << sas;
@@ -67,6 +68,12 @@ public:
         return true;
     }
 
+    void complete_mmio_read(uint64_t value) override {
+        if (pending_srt_ < 31) {
+            hv_vcpu_set_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + pending_srt_), value);
+        }
+    }
+
     bool get_regs(RegState& out_regs) const override {
         hv_vcpu_get_reg(vcpu_, HV_REG_PC, &out_regs.pc);
         hv_vcpu_get_reg(vcpu_, HV_REG_CPSR, &out_regs.flags);
@@ -91,6 +98,7 @@ public:
 
 private:
     uint32_t id_;
+    uint32_t pending_srt_ = 31;
     hv_vcpu_t vcpu_{};
     hv_vcpu_exit_t* exit_info_ = nullptr;
 };
@@ -99,5 +107,5 @@ std::unique_ptr<VCpu> create_platform_vcpu(uint32_t id) {
     return std::make_unique<HvfArm64VCpu>(id);
 }
 
-} // namespace bhv
+}
 #endif

@@ -43,6 +43,7 @@ public:
     virtual ~VCpu() = default;
     virtual uint32_t id() const = 0;
     virtual bool run(VmExit& out_exit) = 0;
+    virtual void complete_mmio_read(uint64_t value) = 0;
     virtual bool get_regs(RegState& out_regs) const = 0;
     virtual bool set_regs(const RegState& regs) = 0;
     virtual void inject_irq(uint32_t irq_line) = 0;
@@ -50,4 +51,4 @@ public:
 
 std::unique_ptr<VCpu> create_platform_vcpu(uint32_t id);
 
-} // namespace bhv
+}
