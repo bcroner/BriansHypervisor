@@ -7,7 +7,6 @@
 namespace bhv {
 
 namespace {
-// Minimal standalone ELF64 definitions (cross-platform, zero OS header deps)
 struct Elf64Ehdr {
     uint8_t  e_ident[16];
     uint16_t e_type;
@@ -36,7 +35,6 @@ struct Elf64Phdr {
     uint64_t p_align;
 };
 
-// Minimal standalone Mach-O 64-bit definitions
 struct MachHeader64 {
     uint32_t magic;
     int32_t  cputype;
@@ -67,21 +65,34 @@ struct SegmentCommand64 {
     uint32_t flags;
 };
 
-constexpr uint32_t ELF_MAGIC = 0x464C457F; // "\x7FELF"
+struct Arm64ImageHeader {
+    uint32_t code0;
+    uint32_t code1;
+    uint64_t text_offset;
+    uint64_t image_size;
+    uint64_t flags;
+    uint64_t res2;
+    uint64_t res3;
+    uint64_t res4;
+    uint32_t magic;
+    uint32_t res5;
+};
+
+constexpr uint32_t ELF_MAGIC = 0x464C457F;
 constexpr uint32_t PT_LOAD = 1;
 constexpr uint32_t MH_MAGIC_64 = 0xFEEDFACF;
 constexpr uint32_t LC_SEGMENT_64 = 0x19;
 constexpr uint32_t LC_UNIXTHREAD = 0x5;
+constexpr uint32_t ARM64_IMAGE_MAGIC = 0x644D5241;
 
 uint64_t normalize_gpa(uint64_t addr, const GuestMemory& mem) {
-    // Strip high kernel canonical bits (0xFFFF...) if linked at higher-half VA
     uint64_t masked = addr & 0x0000FFFFFFFFFFFFULL;
     if (masked >= mem.gpa_base() && masked < mem.gpa_base() + mem.size()) {
         return masked;
     }
     return mem.gpa_base() + (masked & (mem.size() - 1));
 }
-} // namespace
+}
 
 LoadedKernel KernelLoader::load(const std::string& path, GuestMemory& mem, uint64_t fallback_gpa) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -97,11 +108,26 @@ LoadedKernel KernelLoader::load(const std::string& path, GuestMemory& mem, uint6
     }
 
     LoadedKernel result{};
+    if (file_size >= sizeof(Arm64ImageHeader)) {
+        Arm64ImageHeader img{};
+        std::memcpy(&img, buf.data(), sizeof(img));
+        if (img.magic == ARM64_IMAGE_MAGIC) {
+            result.format = BinaryFormat::Arm64LinuxImage;
+            uint64_t offset = (img.text_offset > 0) ? img.text_offset : 0x80000;
+            if (!mem.load_binary(offset, buf.data(), buf.size())) {
+                throw std::runtime_error("[BHV Loader] ARM64 Linux Image exceeds guest RAM size");
+            }
+            result.entry_gpa = mem.gpa_base() + offset;
+            result.bytes_loaded = buf.size();
+            return result;
+        }
+    }
+
     if (file_size >= sizeof(Elf64Ehdr)) {
         uint32_t magic = 0;
         std::memcpy(&magic, buf.data(), sizeof(magic));
 
-        if (magic == ELF_MAGIC && buf[4] == 2) { // ELFCLASS64
+        if (magic == ELF_MAGIC && buf[4] == 2) {
             result.format = BinaryFormat::Elf64;
             Elf64Ehdr ehdr{};
             std::memcpy(&ehdr, buf.data(), sizeof(ehdr));
@@ -156,7 +182,6 @@ LoadedKernel KernelLoader::load(const std::string& path, GuestMemory& mem, uint6
                         }
                     }
                 } else if (lc.cmd == LC_UNIXTHREAD && lc.cmdsize >= 16 + 33 * 8) {
-                    // ARM64 thread state: PC is at index 32 (offset 16 + 32*8 = 272)
                     uint64_t pc_val = 0;
                     std::memcpy(&pc_val, buf.data() + cmd_off + 16 + 32 * 8, sizeof(pc_val));
                     if (pc_val != 0) result.entry_gpa = normalize_gpa(pc_val, mem);
@@ -167,7 +192,6 @@ LoadedKernel KernelLoader::load(const std::string& path, GuestMemory& mem, uint6
         }
     }
 
-    // Fallback: raw flat binary image
     result.format = BinaryFormat::RawFlat;
     result.entry_gpa = fallback_gpa;
     uint64_t offset = fallback_gpa - mem.gpa_base();
@@ -178,4 +202,4 @@ LoadedKernel KernelLoader::load(const std::string& path, GuestMemory& mem, uint6
     return result;
 }
 
-} // namespace bhv
+}

@@ -8,7 +8,8 @@ namespace bhv {
 enum class BinaryFormat {
     RawFlat,
     Elf64,
-    MachO64
+    MachO64,
+    Arm64LinuxImage
 };
 
 struct LoadedKernel {
@@ -22,4 +23,4 @@ public:
     static LoadedKernel load(const std::string& path, GuestMemory& mem, uint64_t fallback_gpa);
 };
 
-} // namespace bhv
+}
