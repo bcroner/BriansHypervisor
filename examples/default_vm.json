@@ -1,0 +1,12 @@
+{
+  "name": "BriansHypervisor-SMP-Workstation",
+  "cpus": 4,
+  "ram_mb": 256,
+  "kernel": "",
+  "initrd": "",
+  "disk": "",
+  "cmdline": "console=ttyAMA0 earlycon=pl011,0x09000000",
+  "net": true,
+  "gui": false,
+  "gdb_port": 0
+}
