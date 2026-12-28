@@ -444,7 +444,7 @@ extern "C" void secondary_entry();
 
 extern "C" void secondary_main(uint64_t cpu_id) {
     (void)cpu_id;
-    __atomic_add_fetch(&g_cpus_online, 1, __ATOMIC_SEQ_CST);
+    g_cpus_online = g_cpus_online + 1;
 }
 
 extern "C" void guest_main(uint64_t dtb_gpa) {
