@@ -92,6 +92,62 @@ uint32_t g_cursor_x = MARGIN_X;
 uint32_t g_cursor_y = MARGIN_Y;
 uint32_t g_fg_color = 0xFF38BDF8U;
 
+// Mouse pointer state (10x14 arrow sprite + backing store)
+constexpr uint32_t PTR_W = 10;
+constexpr uint32_t PTR_H = 14;
+const uint8_t kPointerSprite[PTR_H][PTR_W] = {
+    {2,0,0,0,0,0,0,0,0,0},
+    {2,2,0,0,0,0,0,0,0,0},
+    {2,1,2,0,0,0,0,0,0,0},
+    {2,1,1,2,0,0,0,0,0,0},
+    {2,1,1,1,2,0,0,0,0,0},
+    {2,1,1,1,1,2,0,0,0,0},
+    {2,1,1,1,1,1,2,0,0,0},
+    {2,1,1,1,1,1,1,2,0,0},
+    {2,1,1,1,1,1,1,1,2,0},
+    {2,1,1,1,1,2,2,2,2,2},
+    {2,1,1,2,1,2,0,0,0,0},
+    {2,1,2,0,2,1,2,0,0,0},
+    {2,2,0,0,2,1,2,0,0,0},
+    {0,0,0,0,0,2,0,0,0,0}
+};
+
+uint32_t g_mouse_x = FB_W / 2;
+uint32_t g_mouse_y = FB_H / 2;
+bool g_mouse_visible = false;
+uint32_t g_mouse_save[PTR_H * PTR_W];
+
+void hide_mouse_cursor() {
+    if (!g_gpu_active || !g_mouse_visible) return;
+    for (uint32_t dy = 0; dy < PTR_H; ++dy) {
+        for (uint32_t dx = 0; dx < PTR_W; ++dx) {
+            uint32_t px = g_mouse_x + dx;
+            uint32_t py = g_mouse_y + dy;
+            if (px < FB_W && py < FB_H && kPointerSprite[dy][dx] != 0) {
+                g_framebuffer[py * FB_W + px] = g_mouse_save[dy * PTR_W + dx];
+            }
+        }
+    }
+    g_mouse_visible = false;
+}
+
+void show_mouse_cursor() {
+    if (!g_gpu_active || g_mouse_visible) return;
+    for (uint32_t dy = 0; dy < PTR_H; ++dy) {
+        for (uint32_t dx = 0; dx < PTR_W; ++dx) {
+            uint32_t px = g_mouse_x + dx;
+            uint32_t py = g_mouse_y + dy;
+            if (px < FB_W && py < FB_H) {
+                g_mouse_save[dy * PTR_W + dx] = g_framebuffer[py * FB_W + px];
+                uint8_t s = kPointerSprite[dy][dx];
+                if (s == 1) g_framebuffer[py * FB_W + px] = 0xFFFFFFFFU;
+                else if (s == 2) g_framebuffer[py * FB_W + px] = 0xFF000000U;
+            }
+        }
+    }
+    g_mouse_visible = true;
+}
+
 void gpu_send_cmd(const void* cmd, uint32_t cmd_len) {
     mem_copy(g_gpu_cmd_buf, cmd, cmd_len);
     mem_zero(g_gpu_resp_buf, sizeof(g_gpu_resp_buf));
@@ -105,11 +161,13 @@ void gpu_send_cmd(const void* cmd, uint32_t cmd_len) {
 
 void gpu_flush_screen() {
     if (!g_gpu_active) return;
+    show_mouse_cursor();
     uint32_t flush_cmd[12] = {0x0104, 0, 0, 0, 0, 0, 0, 0, FB_W, FB_H, 1, 0};
     gpu_send_cmd(flush_cmd, sizeof(flush_cmd));
 }
 
 void fb_clear_screen() {
+    g_mouse_visible = false;
     for (uint32_t y = 0; y < FB_H; ++y) {
         for (uint32_t x = 0; x < FB_W; ++x) {
             bool border = (x < 12 || x >= FB_W - 12 || y < 12 || y >= FB_H - 12);
@@ -128,6 +186,7 @@ void fb_clear_screen() {
 
 void fb_draw_char(char c) {
     if (!g_gpu_active) return;
+    hide_mouse_cursor();
 
     if (c == '\r') return;
     if (c == '\n') {
@@ -247,8 +306,25 @@ void init_virtio_input() {
     g_input_ready = true;
 }
 
-char poll_virtio_input_char() {
+void stamp_click_dot() {
+    if (!g_gpu_active) return;
+    hide_mouse_cursor();
+    for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            int px = static_cast<int>(g_mouse_x) + dx;
+            int py = static_cast<int>(g_mouse_y) + dy;
+            if (px >= 14 && px < static_cast<int>(FB_W - 14) &&
+                py >= 14 && py < static_cast<int>(FB_H - 14)) {
+                g_framebuffer[py * FB_W + px] = g_fg_color;
+            }
+        }
+    }
+}
+
+char poll_virtio_input() {
     if (!g_input_ready) return 0;
+    bool mouse_dirty = false;
+
     while (g_input_last_used != g_input_vq.used.idx) {
         uint16_t slot = g_input_last_used % 64;
         uint32_t desc_id = g_input_vq.used.ring[slot].id & 63;
@@ -259,11 +335,30 @@ char poll_virtio_input_char() {
         g_input_vq.avail.idx++;
         g_input_last_used++;
 
-        // EV_KEY (type == 1) with key-down (low 16 bits == 1) and ASCII in upper 16 bits
-        if (ev.type == 1 && (ev.value & 0xFFFFU) == 1) {
-            char ascii = static_cast<char>((ev.value >> 16) & 0x7F);
-            if (ascii != 0) return ascii;
+        if (ev.type == 3) { // EV_ABS pointer motion
+            hide_mouse_cursor();
+            if (ev.code == 0) {
+                g_mouse_x = (ev.value * (FB_W - 1)) / 32767U;
+            } else if (ev.code == 1) {
+                g_mouse_y = (ev.value * (FB_H - 1)) / 32767U;
+            }
+            mouse_dirty = true;
+        } else if (ev.type == 1) { // EV_KEY
+            if (ev.code == 0x110 && (ev.value & 0xFFFFU) == 1) {
+                stamp_click_dot();
+                mouse_dirty = true;
+            } else if ((ev.value & 0xFFFFU) == 1) {
+                char ascii = static_cast<char>((ev.value >> 16) & 0x7F);
+                if (ascii != 0) {
+                    if (mouse_dirty) gpu_flush_screen();
+                    return ascii;
+                }
+            }
         }
+    }
+
+    if (mouse_dirty) {
+        gpu_flush_screen();
     }
     return 0;
 }
@@ -329,13 +424,13 @@ bool str_eq(const char* a, const char* b) {
 
 char read_next_char_dual() {
     while (true) {
-        char hid_ch = poll_virtio_input_char();
+        char hid_ch = poll_virtio_input();
         if (hid_ch != 0) return hid_ch;
 
         if ((*UART_FR & (1 << 4)) == 0) {
             return static_cast<char>(*UART_DR & 0xFF);
         }
-        for (volatile int d = 0; d < 5000; ++d) {}
+        for (volatile int d = 0; d < 2000; ++d) {}
     }
 }
 
@@ -367,8 +462,8 @@ extern "C" void guest_main(uint64_t dtb_gpa) {
     console_puts(" BRIANSHYPERVISOR INTERACTIVE GUEST OS   \n");
     console_puts("=========================================\n");
     console_puts("SMP CORES ONLINE: 4 (ARM64 EL1 + PSCI)\n");
-    console_puts("INPUT: UART + VIRTIO-HID GUI KEYBOARD\n");
-    console_puts("TYPE 'HELP' IN GUI WINDOW OR TERMINAL.\n\n");
+    console_puts("HID: LIVE MOUSE CURSOR + GUI KEYBOARD\n");
+    console_puts("TYPE 'HELP' OR MOVE/CLICK MOUSE.\n\n");
 
     const uint32_t palette[4] = {0xFF38BDF8U, 0xFF4ADE80U, 0xFFFBBF24U, 0xFFF8FAFCU};
     uint32_t color_idx = 0;
