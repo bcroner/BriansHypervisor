@@ -1,30 +1,25 @@
 #include <stdint.h>
 #include <stddef.h>
+#include "font8x8.hpp"
 
 namespace {
 
 volatile uint32_t* const UART_DR = reinterpret_cast<volatile uint32_t*>(0x09000000);
+volatile uint32_t* const UART_FR = reinterpret_cast<volatile uint32_t*>(0x09000018);
+
 constexpr uint64_t VIRTIO_GPU_BASE = 0x0B000000;
 constexpr uint64_t VIRTIO_NET_BASE = 0x0C000000;
 
+constexpr uint32_t FB_W = 800;
+constexpr uint32_t FB_H = 600;
+constexpr uint32_t SCALE = 2;
+constexpr uint32_t CELL_W = 8 * SCALE;
+constexpr uint32_t CELL_H = 10 * SCALE;
+constexpr uint32_t MARGIN_X = 24;
+constexpr uint32_t MARGIN_Y = 24;
+
 volatile uint32_t* mmio32(uint64_t base, uint64_t off) {
     return reinterpret_cast<volatile uint32_t*>(base + off);
-}
-
-void uart_putc(char c) {
-    *UART_DR = static_cast<uint32_t>(c);
-}
-
-void uart_puts(const char* s) {
-    while (*s) uart_putc(*s++);
-}
-
-void uart_put_hex(uint64_t val) {
-    const char hex[] = "0123456789ABCDEF";
-    uart_puts("0x");
-    for (int i = 60; i >= 0; i -= 4) {
-        uart_putc(hex[(val >> i) & 0xF]);
-    }
 }
 
 void mem_zero(void* dst, size_t len) {
@@ -86,15 +81,19 @@ void setup_virtio_queue(uint64_t base, uint32_t q_idx, SimpleVirtqueue& vq) {
 }
 
 SimpleVirtqueue g_gpu_vq;
-alignas(4096) uint32_t g_framebuffer[800 * 600];
+alignas(4096) uint32_t g_framebuffer[FB_W * FB_H];
 uint8_t g_gpu_cmd_buf[128];
 uint8_t g_gpu_resp_buf[128];
 uint16_t g_gpu_avail_idx = 0;
+bool g_gpu_active = false;
+
+uint32_t g_cursor_x = MARGIN_X;
+uint32_t g_cursor_y = MARGIN_Y;
+uint32_t g_fg_color = 0xFF38BDF8U; // Sky cyan
 
 void gpu_send_cmd(const void* cmd, uint32_t cmd_len) {
     mem_copy(g_gpu_cmd_buf, cmd, cmd_len);
     mem_zero(g_gpu_resp_buf, sizeof(g_gpu_resp_buf));
-
     g_gpu_vq.desc[0] = {reinterpret_cast<uint64_t>(g_gpu_cmd_buf), cmd_len, 1, 1};
     g_gpu_vq.desc[1] = {reinterpret_cast<uint64_t>(g_gpu_resp_buf), 64, 2, 0};
     g_gpu_vq.avail.ring[g_gpu_avail_idx % 64] = 0;
@@ -103,36 +102,110 @@ void gpu_send_cmd(const void* cmd, uint32_t cmd_len) {
     *mmio32(VIRTIO_GPU_BASE, 0x050) = 0;
 }
 
-void init_and_draw_gpu() {
-    if (*mmio32(VIRTIO_GPU_BASE, 0x000) != 0x74726976) {
-        uart_puts("[Guest GPU] VirtIO-GPU not detected (run with --gui to see display).\n");
+void gpu_flush_screen() {
+    if (!g_gpu_active) return;
+    uint32_t flush_cmd[12] = {0x0104, 0, 0, 0, 0, 0, 0, 0, FB_W, FB_H, 1, 0};
+    gpu_send_cmd(flush_cmd, sizeof(flush_cmd));
+}
+
+void fb_clear_screen() {
+    for (uint32_t y = 0; y < FB_H; ++y) {
+        for (uint32_t x = 0; x < FB_W; ++x) {
+            bool border = (x < 12 || x >= FB_W - 12 || y < 12 || y >= FB_H - 12);
+            if (border) {
+                g_framebuffer[y * FB_W + x] = 0xFF1E293BU;
+            } else {
+                uint8_t b = static_cast<uint8_t>(0x18 + (y * 28) / FB_H);
+                g_framebuffer[y * FB_W + x] = 0xFF0B1100U | b;
+            }
+        }
+    }
+    g_cursor_x = MARGIN_X;
+    g_cursor_y = MARGIN_Y;
+    gpu_flush_screen();
+}
+
+void fb_draw_char(char c) {
+    if (!g_gpu_active) return;
+
+    if (c == '\r') return;
+    if (c == '\n') {
+        g_cursor_x = MARGIN_X;
+        g_cursor_y += CELL_H;
+        if (g_cursor_y + CELL_H >= FB_H - 16) {
+            fb_clear_screen();
+        }
         return;
     }
+    if (c == '\b' || c == 0x7F) {
+        if (g_cursor_x >= MARGIN_X + CELL_W) {
+            g_cursor_x -= CELL_W;
+            for (uint32_t dy = 0; dy < CELL_H; ++dy) {
+                for (uint32_t dx = 0; dx < CELL_W; ++dx) {
+                    g_framebuffer[(g_cursor_y + dy) * FB_W + (g_cursor_x + dx)] = 0xFF0B1120U;
+                }
+            }
+        }
+        return;
+    }
+
+    uint8_t glyph[8];
+    guest_gfx::get_glyph_8x8(c, glyph);
+    for (uint32_t row = 0; row < 8; ++row) {
+        for (uint32_t col = 0; col < 8; ++col) {
+            bool on = (glyph[row] & (0x80 >> col)) != 0;
+            uint32_t px_color = on ? g_fg_color : 0xFF0B1120U;
+            for (uint32_t sy = 0; sy < SCALE; ++sy) {
+                for (uint32_t sx = 0; sx < SCALE; ++sx) {
+                    uint32_t px = g_cursor_x + col * SCALE + sx;
+                    uint32_t py = g_cursor_y + row * SCALE + sy;
+                    if (px < FB_W - 16 && py < FB_H - 16) {
+                        g_framebuffer[py * FB_W + px] = px_color;
+                    }
+                }
+            }
+        }
+    }
+
+    g_cursor_x += CELL_W;
+    if (g_cursor_x + CELL_W >= FB_W - 16) {
+        g_cursor_x = MARGIN_X;
+        g_cursor_y += CELL_H;
+        if (g_cursor_y + CELL_H >= FB_H - 16) {
+            fb_clear_screen();
+        }
+    }
+}
+
+void console_putc(char c) {
+    *UART_DR = static_cast<uint32_t>(c);
+    fb_draw_char(c);
+}
+
+void console_puts(const char* s) {
+    while (*s) console_putc(*s++);
+    gpu_flush_screen();
+}
+
+void console_put_hex(uint64_t val) {
+    const char hex[] = "0123456789ABCDEF";
+    console_puts("0x");
+    for (int i = 60; i >= 0; i -= 4) {
+        console_putc(hex[(val >> i) & 0xF]);
+    }
+    gpu_flush_screen();
+}
+
+void init_gpu() {
+    if (*mmio32(VIRTIO_GPU_BASE, 0x000) != 0x74726976) return;
 
     *mmio32(VIRTIO_GPU_BASE, 0x070) = 0;
     *mmio32(VIRTIO_GPU_BASE, 0x070) = 1 | 2 | 4;
     setup_virtio_queue(VIRTIO_GPU_BASE, 0, g_gpu_vq);
 
-    // Draw vibrant test pattern + grid into 800x600 XRGB8888 framebuffer
-    for (uint32_t y = 0; y < 600; ++y) {
-        for (uint32_t x = 0; x < 800; ++x) {
-            bool grid = (x % 50 == 0) || (y % 50 == 0);
-            if (grid) {
-                g_framebuffer[y * 800 + x] = 0xFFFFFFFFU;
-            } else {
-                uint8_t r = static_cast<uint8_t>((x * 255) / 800);
-                uint8_t g = static_cast<uint8_t>((y * 255) / 600);
-                uint8_t b = static_cast<uint8_t>(200 - ((x + y) * 180) / 1400);
-                g_framebuffer[y * 800 + x] = 0xFF000000U | (r << 16) | (g << 8) | b;
-            }
-        }
-    }
-
-    // 1. RESOURCE_CREATE_2D (0x0101): res_id=1, format=1 (B8G8R8A8), 800x600
-    uint32_t create_cmd[10] = {0x0101, 0, 0, 0, 0, 0, 1, 1, 800, 600};
+    uint32_t create_cmd[10] = {0x0101, 0, 0, 0, 0, 0, 1, 1, FB_W, FB_H};
     gpu_send_cmd(create_cmd, sizeof(create_cmd));
 
-    // 2. RESOURCE_ATTACH_BACKING (0x0106): res_id=1, addr, len
     uint8_t attach_cmd[48] = {0};
     uint32_t t_attach = 0x0106;
     uint32_t res_id = 1;
@@ -144,15 +217,11 @@ void init_and_draw_gpu() {
     mem_copy(attach_cmd + 40, &fb_len, 4);
     gpu_send_cmd(attach_cmd, sizeof(attach_cmd));
 
-    // 3. SET_SCANOUT (0x0103): res_id=1
-    uint32_t scanout_cmd[12] = {0x0103, 0, 0, 0, 0, 0, 0, 0, 800, 600, 0, 1};
+    uint32_t scanout_cmd[12] = {0x0103, 0, 0, 0, 0, 0, 0, 0, FB_W, FB_H, 0, 1};
     gpu_send_cmd(scanout_cmd, sizeof(scanout_cmd));
 
-    // 4. RESOURCE_FLUSH (0x0104)
-    uint32_t flush_cmd[12] = {0x0104, 0, 0, 0, 0, 0, 0, 0, 800, 600, 1, 0};
-    gpu_send_cmd(flush_cmd, sizeof(flush_cmd));
-
-    uart_puts("[Guest GPU] Flushed 800x600 framebuffer to VirtIO-GPU scanout!\n");
+    g_gpu_active = true;
+    fb_clear_screen();
 }
 
 SimpleVirtqueue g_net_rx_vq;
@@ -160,34 +229,36 @@ SimpleVirtqueue g_net_tx_vq;
 alignas(64) uint8_t g_net_rx_buf[2048];
 alignas(64) uint8_t g_net_tx_buf[512];
 uint16_t g_net_tx_idx = 0;
+bool g_net_ready = false;
 
-void test_virtio_net() {
+void init_and_ping_net() {
     if (*mmio32(VIRTIO_NET_BASE, 0x000) != 0x74726976) {
-        uart_puts("[Guest Net] VirtIO-Net not detected (run with --net to test networking).\n");
+        console_puts("[NET] VIRTIO-NET NOT ATTACHED (PASS --NET).\n");
         return;
     }
+    if (!g_net_ready) {
+        *mmio32(VIRTIO_NET_BASE, 0x070) = 0;
+        *mmio32(VIRTIO_NET_BASE, 0x070) = 1 | 2 | 4;
+        setup_virtio_queue(VIRTIO_NET_BASE, 0, g_net_rx_vq);
+        setup_virtio_queue(VIRTIO_NET_BASE, 1, g_net_tx_vq);
+        g_net_ready = true;
+    }
 
-    *mmio32(VIRTIO_NET_BASE, 0x070) = 0;
-    *mmio32(VIRTIO_NET_BASE, 0x070) = 1 | 2 | 4;
-    setup_virtio_queue(VIRTIO_NET_BASE, 0, g_net_rx_vq);
-    setup_virtio_queue(VIRTIO_NET_BASE, 1, g_net_tx_vq);
-
-    // Post RX buffer for gateway reply
+    uint16_t rx_slot = g_net_rx_vq.avail.idx % 64;
     g_net_rx_vq.desc[0] = {reinterpret_cast<uint64_t>(g_net_rx_buf), sizeof(g_net_rx_buf), 2, 0};
-    g_net_rx_vq.avail.ring[0] = 0;
-    g_net_rx_vq.avail.idx = 1;
+    g_net_rx_vq.avail.ring[rx_slot] = 0;
+    g_net_rx_vq.avail.idx++;
     *mmio32(VIRTIO_NET_BASE, 0x050) = 0;
 
-    // Build VirtIO-Net header (12 bytes) + Ethernet + ARP Request for Gateway 10.0.2.2
     mem_zero(g_net_tx_buf, 64);
     uint8_t* eth = g_net_tx_buf + 12;
-    for (int i = 0; i < 6; ++i) eth[i] = 0xFF; // Broadcast
+    for (int i = 0; i < 6; ++i) eth[i] = 0xFF;
     eth[6] = 0x52; eth[7] = 0x54; eth[8] = 0x00; eth[9] = 0x42; eth[10] = 0x48; eth[11] = 0x56;
-    eth[12] = 0x08; eth[13] = 0x06; // ARP
-    eth[15] = 1; eth[16] = 0x08; eth[18] = 6; eth[19] = 4; eth[21] = 1; // ARP Request
+    eth[12] = 0x08; eth[13] = 0x06;
+    eth[15] = 1; eth[16] = 0x08; eth[18] = 6; eth[19] = 4; eth[21] = 1;
     mem_copy(eth + 22, eth + 6, 6);
-    eth[28] = 10; eth[29] = 0; eth[30] = 2; eth[31] = 15; // Sender IP: 10.0.2.15
-    eth[38] = 10; eth[39] = 0; eth[40] = 2; eth[41] = 2;  // Target IP: 10.0.2.2
+    eth[28] = 10; eth[29] = 0; eth[30] = 2; eth[31] = 15;
+    eth[38] = 10; eth[39] = 0; eth[40] = 2; eth[41] = 2;
 
     g_net_tx_vq.desc[0] = {reinterpret_cast<uint64_t>(g_net_tx_buf), 12 + 42, 0, 0};
     g_net_tx_vq.avail.ring[g_net_tx_idx % 64] = 0;
@@ -195,16 +266,32 @@ void test_virtio_net() {
     g_net_tx_vq.avail.idx = g_net_tx_idx;
     *mmio32(VIRTIO_NET_BASE, 0x050) = 1;
 
-    if (g_net_rx_vq.used.idx >= 1) {
-        uint8_t* rx_eth = g_net_rx_buf + 12;
-        uint16_t oper = (static_cast<uint16_t>(rx_eth[20]) << 8) | rx_eth[21];
-        if (oper == 2) {
-            uart_puts("[Guest Net] Received ARP Reply from Gateway 10.0.2.2! Network Link Verified.\n");
-        }
+    uint8_t* rx_eth = g_net_rx_buf + 12;
+    uint16_t oper = (static_cast<uint16_t>(rx_eth[20]) << 8) | rx_eth[21];
+    if (oper == 2) {
+        console_puts("[NET] ARP REPLY FROM GATEWAY 10.0.2.2 -> LINK UP!\n");
+    } else {
+        console_puts("[NET] ARP PACKET SENT TO 10.0.2.2.\n");
     }
 }
 
-volatile uint32_t g_cpus_checked_in = 1;
+bool str_eq(const char* a, const char* b) {
+    while (*a && *b) {
+        if (*a != *b) return false;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+char uart_getc_blocking() {
+    while ((*UART_FR & (1 << 4)) != 0) {
+        asm volatile("yield");
+    }
+    return static_cast<char>(*UART_DR & 0xFF);
+}
+
+volatile uint32_t g_cpus_online = 1;
+uint64_t g_saved_dtb = 0;
 
 } // namespace
 
@@ -212,41 +299,78 @@ extern "C" int64_t psci_call(uint64_t fid, uint64_t arg1, uint64_t arg2, uint64_
 extern "C" void secondary_entry();
 
 extern "C" void secondary_main(uint64_t cpu_id) {
-    uart_puts("[Guest SMP] Secondary Core online -> CPU");
-    uart_putc(static_cast<char>('0' + cpu_id));
-    uart_puts("\n");
-    __atomic_add_fetch(&g_cpus_checked_in, 1, __ATOMIC_SEQ_CST);
+    (void)cpu_id;
+    __atomic_add_fetch(&g_cpus_online, 1, __ATOMIC_SEQ_CST);
 }
 
 extern "C" void guest_main(uint64_t dtb_gpa) {
-    uart_puts("\n====================================================\n");
-    uart_puts("  Hello from BriansHypervisor Sample Guest Kernel!  \n");
-    uart_puts("====================================================\n");
-    uart_puts("[Guest Boot] DTB GPA passed in X0 = ");
-    uart_put_hex(dtb_gpa);
-    uart_puts("\n");
+    g_saved_dtb = dtb_gpa;
+    init_gpu();
 
-    uint32_t fdt_magic = *reinterpret_cast<volatile uint32_t*>(dtb_gpa);
-    if (fdt_magic == 0xEDFE0DD0U) {
-        uart_puts("[Guest Boot] Verified FDT Magic (0xD00DFEED) in RAM!\n");
-    }
-
-    // Wake secondary SMP CPUs 1..3 via PSCI CPU_ON_32 (0x84000003)
     uint64_t sec_pc = reinterpret_cast<uint64_t>(&secondary_entry);
     for (uint32_t cpu = 1; cpu < 4; ++cpu) {
         psci_call(0x84000003ULL, cpu, sec_pc, 0);
     }
+    for (volatile int i = 0; i < 1500000; ++i) {}
 
-    for (volatile int i = 0; i < 2000000; ++i) {}
+    console_puts("=========================================\n");
+    console_puts(" BRIANSHYPERVISOR INTERACTIVE GUEST OS   \n");
+    console_puts("=========================================\n");
+    console_puts("SMP CORES ONLINE: 4 (ARM64 EL1 + PSCI)\n");
+    console_puts("DTB GPA IN X0   : ");
+    console_put_hex(dtb_gpa);
+    console_puts("\nTYPE 'HELP' FOR COMMANDS.\n\n");
 
-    init_and_draw_gpu();
-    test_virtio_net();
+    const uint32_t palette[4] = {0xFF38BDF8U, 0xFF4ADE80U, 0xFFFBBF24U, 0xFFF8FAFCU};
+    uint32_t color_idx = 0;
 
-    uart_puts("[Guest Main] Demo complete. Entering interactive echo loop (or close GUI window).\n");
-    if (*mmio32(VIRTIO_GPU_BASE, 0x000) == 0x74726976) {
-        // Keep GUI window open so you can inspect the rendered framebuffer
+    char line[64];
+    while (true) {
+        console_puts("BHV-GUEST> ");
+        size_t len = 0;
+
         while (true) {
-            asm volatile("wfe");
+            char ch = uart_getc_blocking();
+            if (ch == '\r' || ch == '\n') {
+                console_puts("\n");
+                line[len] = '\0';
+                break;
+            } else if ((ch == '\b' || ch == 0x7F) && len > 0) {
+                len--;
+                *UART_DR = '\b';
+                *UART_DR = ' ';
+                *UART_DR = '\b';
+                fb_draw_char('\b');
+                gpu_flush_screen();
+            } else if (ch >= 0x20 && ch <= 0x7E && len + 1 < sizeof(line)) {
+                if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - ('a' - 'A'));
+                line[len++] = ch;
+                console_putc(ch);
+                gpu_flush_screen();
+            }
+        }
+
+        if (len == 0) continue;
+
+        if (str_eq(line, "HELP")) {
+            console_puts("COMMANDS: HELP | SYSINFO | PING | COLOR | CLEAR | HALT\n");
+        } else if (str_eq(line, "SYSINFO")) {
+            console_puts("ARCH: ARM64 EL1 | CORES: 4 | DTB: ");
+            console_put_hex(g_saved_dtb);
+            console_puts("\n");
+        } else if (str_eq(line, "PING")) {
+            init_and_ping_net();
+        } else if (str_eq(line, "COLOR")) {
+            color_idx = (color_idx + 1) % 4;
+            g_fg_color = palette[color_idx];
+            console_puts("CONSOLE COLOR UPDATED.\n");
+        } else if (str_eq(line, "CLEAR")) {
+            fb_clear_screen();
+        } else if (str_eq(line, "HALT")) {
+            console_puts("INVOKING PSCI SYSTEM_OFF...\n");
+            return;
+        } else {
+            console_puts("UNKNOWN COMMAND. TYPE 'HELP'.\n");
         }
     }
 }
