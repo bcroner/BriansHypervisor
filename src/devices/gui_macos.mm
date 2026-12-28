@@ -61,15 +61,61 @@
 }
 @end
 
+@interface BhvAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate> {
+@public
+    NSWindow* window;
+    BhvDisplayView* view;
+    std::atomic<bool>* vm_running;
+}
+@end
+
+@implementation BhvAppDelegate
+- (void)applicationDidFinishLaunching:(NSNotification*)notification {
+    [window center];
+    [window makeKeyAndOrderFront:nil];
+    [window orderFrontRegardless];
+    [NSApp activateIgnoringOtherApps:YES];
+
+    [NSTimer scheduledTimerWithTimeInterval:0.016
+                                     repeats:YES
+                                       block:^(NSTimer* timer) {
+        if (!vm_running->load() || ![window isVisible]) {
+            vm_running->store(false);
+            [timer invalidate];
+            [NSApp stop:nil];
+            NSEvent* dummy = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                                location:NSMakePoint(0, 0)
+                                           modifierFlags:0
+                                               timestamp:0
+                                            windowNumber:0
+                                                 context:nil
+                                                 subtype:0
+                                                   data1:0
+                                                   data2:0];
+            [NSApp postEvent:dummy atStart:YES];
+            return;
+        }
+        [view setNeedsDisplay:YES];
+    }];
+}
+
+- (void)windowWillClose:(NSNotification*)notification {
+    if (vm_running) vm_running->store(false);
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {
+    return YES;
+}
+@end
+
 namespace bhv {
 
 void run_gui_window(VirtioGpu& gpu, VirtioInput* input, std::atomic<bool>& vm_running) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        [NSApp finishLaunching];
 
-        NSRect frame = NSMakeRect(120, 120, gpu.width(), gpu.height());
+        NSRect frame = NSMakeRect(0, 0, gpu.width(), gpu.height());
         NSWindow* window = [[NSWindow alloc]
             initWithContentRect:frame
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable)
@@ -79,29 +125,20 @@ void run_gui_window(VirtioGpu& gpu, VirtioInput* input, std::atomic<bool>& vm_ru
         [window setReleasedWhenClosed:NO];
         [window setAcceptsMouseMovedEvents:YES];
 
-        BhvDisplayView* view = [[BhvDisplayView alloc] initWithFrame:NSMakeRect(0, 0, gpu.width(), gpu.height())];
+        BhvDisplayView* view = [[BhvDisplayView alloc] initWithFrame:frame];
         view->gpu = &gpu;
         view->input = input;
         [window setContentView:view];
         [window makeFirstResponder:view];
-        [window center];
-        [window makeKeyAndOrderFront:nil];
-        [window orderFrontRegardless];
-        [[NSRunningApplication currentApplication] activateWithOptions:NSApplicationActivateAllWindows];
 
-        while (vm_running.load() && [window isVisible]) {
-            NSDate* until = [NSDate dateWithTimeIntervalSinceNow:0.016];
-            NSEvent* event = [NSApp nextEventMatchingMask:NSEventMaskAny
-                                                untilDate:until
-                                                   inMode:NSDefaultRunLoopMode
-                                                  dequeue:YES];
-            if (event) {
-                [NSApp sendEvent:event];
-                [NSApp updateWindows];
-            }
-            [view setNeedsDisplay:YES];
-        }
-        vm_running.store(false);
+        BhvAppDelegate* delegate = [[BhvAppDelegate alloc] init];
+        delegate->window = window;
+        delegate->view = view;
+        delegate->vm_running = &vm_running;
+        [window setDelegate:delegate];
+        [NSApp setDelegate:delegate];
+
+        [NSApp run];
     }
 }
 
