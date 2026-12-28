@@ -87,3 +87,17 @@ codesign --entitlements entitlements.plist --force -s - ./build/bhv
 ./build/bhv --cpus 4 --save-state ./vm_state.bhvs
 ./build/bhv --cpus 4 --load-state ./vm_state.bhvs
 ```
+
+---
+
+## macOS GUI App Bundle (`BriansHypervisor.app`)
+
+On macOS, `cmake --build build` automatically packages and codesigns **`build/BriansHypervisor.app`** with `Hypervisor.framework` entitlements so macOS WindowServer opens a native Cocoa VirtIO-GPU display window.
+
+```bash
+# Build the interactive sample guest kernel
+./examples/hello_guest/build.sh
+
+# Launch the native macOS Cocoa GUI window + interactive Terminal UART shell
+./scripts/run_gui.sh
+```

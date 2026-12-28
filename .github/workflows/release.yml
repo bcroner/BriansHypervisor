@@ -31,10 +31,6 @@ jobs:
       - name: Build bhv
         run: cmake --build build -j
 
-      - name: Codesign macOS binary with Hypervisor entitlement
-        if: runner.os == 'macOS'
-        run: codesign --entitlements entitlements.plist --force -s - ./build/bhv
-
       - name: Package release archive
         shell: bash
         run: |
@@ -43,8 +39,9 @@ jobs:
           cp ./build/bhv "${STAGE}/"
           cp README.md LICENSE entitlements.plist "${STAGE}/"
           cp examples/default_vm.json "${STAGE}/examples/"
-          if [ "${{ matrix.ext }}" = "zip" ]; then
-            zip -r "${STAGE}.zip" "${STAGE}"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ditto ./build/BriansHypervisor.app "${STAGE}/BriansHypervisor.app"
+            ditto -c -k --sequesterRsrc --keepParent "${STAGE}" "${STAGE}.zip"
           else
             tar -czvf "${STAGE}.tar.gz" "${STAGE}"
           fi
