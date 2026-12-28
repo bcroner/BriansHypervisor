@@ -77,6 +77,7 @@ public:
                 continue;
             }
 
+            std::cerr << "[BHV HVF] Exit reason=" << exit_info_->reason << " syndrome=0x" << std::hex << exit_info_->exception.syndrome << " far=0x" << exit_info_->exception.physical_address << std::dec << "\n";
             out_exit.reason = ExitReason::Shutdown;
             return true;
         }

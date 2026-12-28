@@ -34,6 +34,9 @@ _start:
 
 .global secondary_entry
 secondary_entry:
+    mov x2, #(3 << 20)
+    msr cpacr_el1, x2
+    isb
     // Setup per-CPU stack at 0x43F00000 - cpu_id * 0x4000
     mrs x1, mpidr_el1
     and x1, x1, #0xFF
