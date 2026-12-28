@@ -15,6 +15,9 @@ public:
             throw std::runtime_error("[BHV] hv_vcpu_create failed (check entitlements)");
         }
         hv_vcpu_set_reg(vcpu_, HV_REG_CPSR, 0x3c5);
+        // Set MPIDR_EL1 affinity 0 to vCPU ID so guest cores identify themselves
+        uint64_t mpidr = (1ULL << 31) | (id & 0xFF);
+        hv_vcpu_set_sys_reg(vcpu_, HV_SYS_REG_MPIDR_EL1, mpidr);
     }
 
     ~HvfArm64VCpu() override {
@@ -54,9 +57,10 @@ public:
                 return true;
             } else if (ec == 0x16) {
                 out_exit.reason = ExitReason::Hypercall;
-                uint64_t x0 = 0;
-                hv_vcpu_get_reg(vcpu_, HV_REG_X0, &x0);
-                out_exit.data = x0;
+                for (int i = 0; i < 4; ++i) {
+                    hv_vcpu_get_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + i), &out_exit.args[i]);
+                }
+                out_exit.data = out_exit.args[0];
                 return true;
             }
         } else if (exit_info_->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
@@ -71,6 +75,12 @@ public:
     void complete_mmio_read(uint64_t value) override {
         if (pending_srt_ < 31) {
             hv_vcpu_set_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + pending_srt_), value);
+        }
+    }
+
+    void set_gpr(uint32_t index, uint64_t value) override {
+        if (index < 31) {
+            hv_vcpu_set_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + index), value);
         }
     }
 
@@ -94,6 +104,10 @@ public:
 
     void inject_irq(uint32_t irq_line) override {
         hv_vcpu_set_pending_interrupt(vcpu_, HV_INTERRUPT_TYPE_IRQ, true);
+    }
+
+    void clear_irq() override {
+        hv_vcpu_set_pending_interrupt(vcpu_, HV_INTERRUPT_TYPE_IRQ, false);
     }
 
 private:
