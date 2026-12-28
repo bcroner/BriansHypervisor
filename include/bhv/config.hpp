@@ -14,6 +14,7 @@ struct VmConfig {
     std::string disk;
     std::string cmdline = "console=ttyAMA0 earlycon=pl011,0x09000000";
     std::string dump_dtb;
+    std::string tty;
     std::string save_state;
     std::string load_state;
     uint16_t gdb_port = 0;

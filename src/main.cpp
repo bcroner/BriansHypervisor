@@ -42,6 +42,7 @@ int main(int argc, char** argv) {
         else if (arg == "--cpus" && i + 1 < argc) cfg.cpus = static_cast<uint32_t>(std::stoul(argv[++i]));
         else if (arg == "--cmdline" && i + 1 < argc) cfg.cmdline = argv[++i];
         else if (arg == "--dump-dtb" && i + 1 < argc) cfg.dump_dtb = argv[++i];
+        else if (arg == "--tty" && i + 1 < argc) cfg.tty = argv[++i];
         else if (arg == "--save-state" && i + 1 < argc) cfg.save_state = argv[++i];
         else if (arg == "--load-state" && i + 1 < argc) cfg.load_state = argv[++i];
         else if (arg == "--gdb" && i + 1 < argc) cfg.gdb_port = static_cast<uint16_t>(std::stoul(argv[++i]));
@@ -71,7 +72,7 @@ int main(int argc, char** argv) {
         size_t ram_size = cfg.ram_mb * 1024 * 1024;
         bhv::GuestMemory ram(RAM_BASE, ram_size);
 
-        bhv::Pl011Uart uart;
+        bhv::Pl011Uart uart(cfg.tty);
         bhv::GicV2 gic(cfg.cpus);
         bhv::PsciController psci(cfg.cpus);
 

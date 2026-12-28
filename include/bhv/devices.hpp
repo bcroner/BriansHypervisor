@@ -13,7 +13,7 @@ public:
     static constexpr uint64_t MMIO_BASE = 0x09000000;
     static constexpr uint64_t MMIO_SIZE = 0x1000;
 
-    Pl011Uart();
+    explicit Pl011Uart(const std::string& tty_path = "");
     ~Pl011Uart();
 
     void enable_raw_stdin();
@@ -24,6 +24,9 @@ public:
     void write(uint64_t offset, uint64_t value);
 
 private:
+    int in_fd_ = 0;
+    int out_fd_ = 1;
+    bool owns_fds_ = false;
     std::deque<uint8_t> rx_fifo_;
     uint32_t control_ = 0x0301;
     uint32_t imsc_ = 0;
@@ -60,4 +63,4 @@ private:
     uint32_t interrupt_status_ = 0;
 };
 
-} // namespace bhv
+}
