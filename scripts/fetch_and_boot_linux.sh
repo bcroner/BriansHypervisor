@@ -6,7 +6,7 @@ GUEST_DIR="${ROOT}/guests/linux-arm64"
 mkdir -p "${GUEST_DIR}"
 
 ALPINE_VER="3.21.3"
-ALPINE_BASE="https://alpinelinux.org"
+ALPINE_BASE="https://alpinelinux.org{ALPINE_VER}"
 
 echo "=== Fetching ARM64 Linux Kernel (vmlinuz-virt) & initramfs ==="
 if [ ! -f "${GUEST_DIR}/vmlinuz-virt" ]; then
@@ -17,7 +17,6 @@ if [ ! -f "${GUEST_DIR}/initramfs-virt" ]; then
     curl -fL "${ALPINE_BASE}/initramfs-virt" -o "${GUEST_DIR}/initramfs-virt"
 fi
 
-# Decompress gzip-compressed ARM64 Image if needed (Linux ARM64 Image magic = "ARM\x64" at 0x38)
 if file "${GUEST_DIR}/vmlinuz-virt" | grep -q "gzip compressed"; then
     echo "[BHV] Decompressing gzip-compressed ARM64 Linux Image..."
     gunzip -c "${GUEST_DIR}/vmlinuz-virt" > "${GUEST_DIR}/Image"
