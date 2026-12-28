@@ -1,4 +1,4 @@
-# BriansHypervisor (`bhv`) v1.0.0
+# BriansHypervisor (`bhv`) v1.0.1
 
 A clean-room, zero-dependency **Type-1 / Type-2 Cross-Platform Hypervisor** written in C++20, Objective-C++ (Cocoa), and Assembly, licensed under **GNU AGPL-3.0-or-later**.
 

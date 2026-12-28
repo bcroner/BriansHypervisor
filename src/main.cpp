@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
     }
 
     if (cfg.cpus == 0) cfg.cpus = 1;
-    std::cout << "=== BriansHypervisor v1.0.0 [" << cfg.name << "] ("
+    std::cout << "=== BriansHypervisor v1.0.1 [" << cfg.name << "] ("
               << cfg.cpus << " vCPUs, GNU AGPL-3.0-or-later) ===\n";
 
 #ifdef __APPLE__
