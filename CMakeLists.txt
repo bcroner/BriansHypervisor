@@ -35,5 +35,5 @@ target_include_directories(bhv PRIVATE include)
 target_link_libraries(bhv PRIVATE Threads::Threads)
 
 if(APPLE)
-    target_link_libraries(bhv PRIVATE "-framework Hypervisor" "-framework Cocoa")
+    target_link_libraries(bhv PRIVATE "-framework Hypervisor" "-framework Cocoa" "-Wl,-sectcreate,__TEXT,__info_plist,${CMAKE_SOURCE_DIR}/Info.plist")
 endif()

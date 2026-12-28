@@ -69,7 +69,7 @@ void run_gui_window(VirtioGpu& gpu, VirtioInput* input, std::atomic<bool>& vm_ru
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         [NSApp finishLaunching];
 
-        NSRect frame = NSMakeRect(0, 0, gpu.width(), gpu.height());
+        NSRect frame = NSMakeRect(120, 120, gpu.width(), gpu.height());
         NSWindow* window = [[NSWindow alloc]
             initWithContentRect:frame
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable)
@@ -77,29 +77,29 @@ void run_gui_window(VirtioGpu& gpu, VirtioInput* input, std::atomic<bool>& vm_ru
             defer:NO];
         [window setTitle:@"BriansHypervisor - VirtIO-GPU Display"];
         [window setReleasedWhenClosed:NO];
-        [window center];
         [window setAcceptsMouseMovedEvents:YES];
 
-        BhvDisplayView* view = [[BhvDisplayView alloc] initWithFrame:frame];
+        BhvDisplayView* view = [[BhvDisplayView alloc] initWithFrame:NSMakeRect(0, 0, gpu.width(), gpu.height())];
         view->gpu = &gpu;
         view->input = input;
         [window setContentView:view];
         [window makeFirstResponder:view];
-        [window orderFrontRegardless];
+        [window center];
         [window makeKeyAndOrderFront:nil];
-        [NSApp activateIgnoringOtherApps:YES];
+        [window orderFrontRegardless];
+        [[NSRunningApplication currentApplication] activateWithOptions:NSApplicationActivateAllWindows];
 
         while (vm_running.load() && [window isVisible]) {
-            NSEvent* event = nil;
-            while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny
-                                               untilDate:[NSDate distantPast]
-                                                  inMode:NSDefaultRunLoopMode
-                                                 dequeue:YES])) {
+            NSDate* until = [NSDate dateWithTimeIntervalSinceNow:0.016];
+            NSEvent* event = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                                untilDate:until
+                                                   inMode:NSDefaultRunLoopMode
+                                                  dequeue:YES];
+            if (event) {
                 [NSApp sendEvent:event];
+                [NSApp updateWindows];
             }
             [view setNeedsDisplay:YES];
-            [window displayIfNeeded];
-            [NSThread sleepForTimeInterval:0.033];
         }
         vm_running.store(false);
     }
