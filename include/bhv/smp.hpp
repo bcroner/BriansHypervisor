@@ -8,6 +8,13 @@
 
 namespace bhv {
 
+struct GicSnapshot {
+    uint32_t gicd_ctlr = 0;
+    uint32_t irq_enabled[32] = {0};
+    std::vector<uint32_t> gicc_ctlr;
+    std::vector<uint32_t> gicc_pmr;
+};
+
 class GicV2 {
 public:
     static constexpr uint64_t GICD_BASE = 0x08000000;
@@ -26,9 +33,12 @@ public:
     void assert_irq(uint32_t irq_id, uint32_t target_cpu = 0);
     bool has_pending_irq(uint32_t cpu_id);
 
+    GicSnapshot save_state() const;
+    void load_state(const GicSnapshot& snap);
+
 private:
     uint32_t num_cpus_;
-    std::mutex mtx_;
+    mutable std::mutex mtx_;
     uint32_t gicd_ctlr_ = 0;
     uint32_t irq_enabled_[32] = {0};
     std::vector<uint32_t> gicc_ctlr_;
@@ -63,6 +73,7 @@ public:
 
     SecondaryBootSpec wait_for_cpu_on(uint32_t cpu_id, std::atomic<bool>& vm_running);
     void mark_cpu_off(uint32_t cpu_id);
+    void mark_all_online();
 
 private:
     uint32_t num_cpus_;

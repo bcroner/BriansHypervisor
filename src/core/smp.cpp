@@ -151,3 +151,37 @@ void PsciController::mark_cpu_off(uint32_t cpu_id) {
 }
 
 }
+
+namespace bhv {
+
+GicSnapshot GicV2::save_state() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    GicSnapshot snap{};
+    snap.gicd_ctlr = gicd_ctlr_;
+    for (int i = 0; i < 32; ++i) snap.irq_enabled[i] = irq_enabled_[i];
+    snap.gicc_ctlr = gicc_ctlr_;
+    snap.gicc_pmr = gicc_pmr_;
+    return snap;
+}
+
+void GicV2::load_state(const GicSnapshot& snap) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    gicd_ctlr_ = snap.gicd_ctlr;
+    for (int i = 0; i < 32; ++i) irq_enabled_[i] = snap.irq_enabled[i];
+    size_t n = std::min(gicc_ctlr_.size(), snap.gicc_ctlr.size());
+    for (size_t i = 0; i < n; ++i) {
+        gicc_ctlr_[i] = snap.gicc_ctlr[i];
+        gicc_pmr_[i] = snap.gicc_pmr[i];
+    }
+}
+
+void PsciController::mark_all_online() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    for (uint32_t i = 0; i < num_cpus_; ++i) {
+        cpu_online_[i] = true;
+        boot_specs_[i].start_requested = true;
+    }
+    cv_.notify_all();
+}
+
+}

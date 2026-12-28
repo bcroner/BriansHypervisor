@@ -6,6 +6,8 @@
 #include "bhv/fdt.hpp"
 #include "bhv/gpu.hpp"
 #include "bhv/net_input.hpp"
+#include "bhv/snapshot.hpp"
+#include "bhv/gdb_stub.hpp"
 #include <iostream>
 #include <fstream>
 #include <vector>
@@ -24,9 +26,12 @@ int main(int argc, char** argv) {
     std::string initrd_path;
     std::string disk_path;
     std::string dump_dtb_path;
+    std::string save_state_path;
+    std::string load_state_path;
     std::string cmdline = "console=ttyAMA0 earlycon=pl011,0x09000000";
     size_t ram_mb = 256;
     uint32_t num_cpus = 4;
+    uint16_t gdb_port = 0;
     bool enable_gui = false;
     bool enable_net = false;
 
@@ -39,17 +44,21 @@ int main(int argc, char** argv) {
         else if (arg == "--cpus" && i + 1 < argc) num_cpus = static_cast<uint32_t>(std::stoul(argv[++i]));
         else if (arg == "--cmdline" && i + 1 < argc) cmdline = argv[++i];
         else if (arg == "--dump-dtb" && i + 1 < argc) dump_dtb_path = argv[++i];
+        else if (arg == "--save-state" && i + 1 < argc) save_state_path = argv[++i];
+        else if (arg == "--load-state" && i + 1 < argc) load_state_path = argv[++i];
+        else if (arg == "--gdb" && i + 1 < argc) gdb_port = static_cast<uint16_t>(std::stoul(argv[++i]));
         else if (arg == "--gui") enable_gui = true;
         else if (arg == "--net") enable_net = true;
         else if (arg == "--help") {
             std::cout << "Usage: bhv [--cpus <N>] [--kernel <Image|elf|macho>] [--initrd <cpio.gz>] "
-                      << "[--disk <img>] [--ram <MB>] [--net] [--gui] [--cmdline <str>]\n";
+                      << "[--disk <img>] [--ram <MB>] [--net] [--gui] [--gdb <port>] "
+                      << "[--save-state <file>] [--load-state <file>]\n";
             return 0;
         }
     }
 
     if (num_cpus == 0) num_cpus = 1;
-    std::cout << "=== BriansHypervisor v0.6.0 (" << num_cpus << " vCPUs, GNU AGPL-3.0-or-later) ===\n";
+    std::cout << "=== BriansHypervisor v0.8.0 (" << num_cpus << " vCPUs, GNU AGPL-3.0-or-later) ===\n";
 
 #ifdef __APPLE__
     if (hv_vm_create(nullptr) != HV_SUCCESS) {
@@ -67,81 +76,91 @@ int main(int argc, char** argv) {
         bhv::GicV2 gic(num_cpus);
         bhv::PsciController psci(num_cpus);
 
-        std::unique_ptr<bhv::VirtioBlk> blk;
-        if (!disk_path.empty()) {
-            blk = std::make_unique<bhv::VirtioBlk>(disk_path, ram);
-            std::cout << "[BHV] Attached VirtIO-blk image: " << disk_path << "\n";
+        std::unique_ptr<bhv::GdbStub> gdb;
+        if (gdb_port > 0) {
+            gdb = std::make_unique<bhv::GdbStub>(gdb_port, ram);
+            gdb->wait_for_connection();
         }
 
+        std::unique_ptr<bhv::VirtioBlk> blk;
+        if (!disk_path.empty()) blk = std::make_unique<bhv::VirtioBlk>(disk_path, ram);
+
         std::unique_ptr<bhv::VirtioNet> net;
-        if (enable_net) {
-            net = std::make_unique<bhv::VirtioNet>(ram);
-            std::cout << "[BHV] Enabled VirtIO-Net (MAC 52:54:00:42:48:56, GW 10.0.2.2) at 0x0C000000\n";
-        }
+        if (enable_net) net = std::make_unique<bhv::VirtioNet>(ram);
 
         std::unique_ptr<bhv::VirtioGpu> gpu;
         std::unique_ptr<bhv::VirtioInput> input;
         if (enable_gui) {
             gpu = std::make_unique<bhv::VirtioGpu>(800, 600, ram);
             input = std::make_unique<bhv::VirtioInput>(ram);
-            std::cout << "[BHV] Enabled VirtIO-GPU (0x0B000000) & VirtIO-Input HID (0x0D000000)\n";
         }
+
+        std::vector<bhv::RegState> restored_regs;
+        bool is_restored = false;
 
         uint64_t dtb_offset = ram_size - 0x200000;
         uint64_t dtb_gpa = RAM_BASE + dtb_offset;
-
         uint64_t initrd_start = 0;
         uint64_t initrd_end = 0;
-        if (!initrd_path.empty()) {
-            std::ifstream initrd_file(initrd_path, std::ios::binary | std::ios::ate);
-            if (!initrd_file) throw std::runtime_error("[BHV] Failed to open initrd: " + initrd_path);
-            size_t initrd_size = static_cast<size_t>(initrd_file.tellg());
-            initrd_file.seekg(0, std::ios::beg);
-            std::vector<uint8_t> initrd_buf(initrd_size);
-            initrd_file.read(reinterpret_cast<char*>(initrd_buf.data()), initrd_size);
-
-            uint64_t initrd_offset = (dtb_offset - initrd_size) & ~0xFFFULL;
-            ram.load_binary(initrd_offset, initrd_buf.data(), initrd_size);
-            initrd_start = RAM_BASE + initrd_offset;
-            initrd_end = initrd_start + initrd_size;
-            std::cout << "[BHV] Loaded initrd (" << initrd_size << " bytes) at GPA 0x"
-                      << std::hex << initrd_start << std::dec << "\n";
-        }
-
-        bhv::FdtConfig fdt_cfg{};
-        fdt_cfg.ram_base = RAM_BASE;
-        fdt_cfg.ram_size = ram_size;
-        fdt_cfg.num_cpus = num_cpus;
-        fdt_cfg.has_virtio_blk = (blk != nullptr);
-        fdt_cfg.has_virtio_gpu = (gpu != nullptr);
-        fdt_cfg.has_virtio_net = (net != nullptr);
-        fdt_cfg.has_virtio_input = (input != nullptr);
-        fdt_cfg.initrd_start = initrd_start;
-        fdt_cfg.initrd_end = initrd_end;
-        fdt_cfg.bootargs = cmdline;
-
-        std::vector<uint8_t> dtb = bhv::FdtBuilder::build(fdt_cfg);
-        ram.load_binary(dtb_offset, dtb.data(), dtb.size());
-
         uint64_t entry_gpa = RAM_BASE;
-        if (!kernel_path.empty()) {
-            auto loaded = bhv::KernelLoader::load(kernel_path, ram, RAM_BASE);
-            entry_gpa = loaded.entry_gpa;
-            uart.enable_raw_stdin();
+
+        if (!load_state_path.empty()) {
+            if (!bhv::SnapshotManager::load(load_state_path, ram, gic, restored_regs)) {
+                throw std::runtime_error("[BHV] Failed to load VM snapshot: " + load_state_path);
+            }
+            is_restored = true;
+            psci.mark_all_online();
+            if (!kernel_path.empty()) uart.enable_raw_stdin();
         } else {
-            const uint32_t demo[] = {
-                0xB9400008, 0x52A1BFC9, 0x7281BA09, 0x6B09011F, 0x54000241,
-                0xD2A12005,
-                0xD28008C6, 0x390000A6, 0xD2800886, 0x390000A6,
-                0xD2800A86, 0x390000A6, 0xD2800406, 0x390000A6,
-                0xD28009E6, 0x390000A6, 0xD2800966, 0x390000A6,
-                0xD2800426, 0x390000A6, 0xD2800146, 0x390000A6,
-                0xD2800100, 0xF2B08000, 0xD4000002
-            };
-            ram.load_binary(0, demo, sizeof(demo));
+            if (!initrd_path.empty()) {
+                std::ifstream initrd_file(initrd_path, std::ios::binary | std::ios::ate);
+                if (!initrd_file) throw std::runtime_error("[BHV] Failed to open initrd: " + initrd_path);
+                size_t initrd_size = static_cast<size_t>(initrd_file.tellg());
+                initrd_file.seekg(0, std::ios::beg);
+                std::vector<uint8_t> initrd_buf(initrd_size);
+                initrd_file.read(reinterpret_cast<char*>(initrd_buf.data()), initrd_size);
+
+                uint64_t initrd_offset = (dtb_offset - initrd_size) & ~0xFFFULL;
+                ram.load_binary(initrd_offset, initrd_buf.data(), initrd_size);
+                initrd_start = RAM_BASE + initrd_offset;
+                initrd_end = initrd_start + initrd_size;
+            }
+
+            bhv::FdtConfig fdt_cfg{};
+            fdt_cfg.ram_base = RAM_BASE;
+            fdt_cfg.ram_size = ram_size;
+            fdt_cfg.num_cpus = num_cpus;
+            fdt_cfg.has_virtio_blk = (blk != nullptr);
+            fdt_cfg.has_virtio_gpu = (gpu != nullptr);
+            fdt_cfg.has_virtio_net = (net != nullptr);
+            fdt_cfg.has_virtio_input = (input != nullptr);
+            fdt_cfg.initrd_start = initrd_start;
+            fdt_cfg.initrd_end = initrd_end;
+            fdt_cfg.bootargs = cmdline;
+
+            std::vector<uint8_t> dtb = bhv::FdtBuilder::build(fdt_cfg);
+            ram.load_binary(dtb_offset, dtb.data(), dtb.size());
+
+            if (!kernel_path.empty()) {
+                auto loaded = bhv::KernelLoader::load(kernel_path, ram, RAM_BASE);
+                entry_gpa = loaded.entry_gpa;
+                uart.enable_raw_stdin();
+            } else {
+                const uint32_t demo[] = {
+                    0xB9400008, 0x52A1BFC9, 0x7281BA09, 0x6B09011F, 0x54000241,
+                    0xD2A12005,
+                    0xD28008C6, 0x390000A6, 0xD2800886, 0x390000A6,
+                    0xD2800A86, 0x390000A6, 0xD2800406, 0x390000A6,
+                    0xD28009E6, 0x390000A6, 0xD2800966, 0x390000A6,
+                    0xD2800426, 0x390000A6, 0xD2800146, 0x390000A6,
+                    0xD2800100, 0xF2B08000, 0xD4000002
+                };
+                ram.load_binary(0, demo, sizeof(demo));
+            }
         }
         std::atomic<bool> vm_running{true};
         std::mutex io_mtx;
+        std::vector<bhv::RegState> final_regs(num_cpus);
         std::vector<std::thread> threads;
 
         for (uint32_t cpu_id = 0; cpu_id < num_cpus; ++cpu_id) {
@@ -151,7 +170,9 @@ int main(int argc, char** argv) {
                 regs.sp = (initrd_start ? initrd_start : dtb_gpa) - (cpu_id + 1) * 0x4000;
                 regs.flags = 0x3c5;
 
-                if (cpu_id == 0) {
+                if (is_restored && cpu_id < restored_regs.size()) {
+                    regs = restored_regs[cpu_id];
+                } else if (cpu_id == 0) {
                     regs.pc = entry_gpa;
                     regs.gpr[0] = dtb_gpa;
                 } else {
@@ -161,6 +182,10 @@ int main(int argc, char** argv) {
                     regs.gpr[0] = spec.context_id;
                 }
                 vcpu->set_regs(regs);
+
+                if (cpu_id == 0 && gdb && gdb->should_break(regs.pc)) {
+                    gdb->handle_stop(*vcpu, vm_running);
+                }
 
                 bhv::VmExit exit_info{};
                 while (vm_running.load() && vcpu->run(exit_info)) {
@@ -218,7 +243,16 @@ int main(int argc, char** argv) {
                         vm_running.store(false);
                         break;
                     }
+
+                    if (cpu_id == 0 && gdb) {
+                        RegState cur{};
+                        vcpu->get_regs(cur);
+                        if (gdb->should_break(cur.pc)) {
+                            gdb->handle_stop(*vcpu, vm_running);
+                        }
+                    }
                 }
+                vcpu->get_regs(final_regs[cpu_id]);
             });
         }
 
@@ -230,6 +264,11 @@ int main(int argc, char** argv) {
             if (t.joinable()) t.join();
         }
         uart.restore_stdin();
+
+        if (!save_state_path.empty()) {
+            bhv::SnapshotManager::save(save_state_path, ram, gic, final_regs);
+            std::cout << "[BHV] Saved compressed VM snapshot to " << save_state_path << "\n";
+        }
         std::cout << "[BHV] All " << num_cpus << " vCPUs halted cleanly.\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";

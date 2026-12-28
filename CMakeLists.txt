@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BriansHypervisor VERSION 0.6.0 LANGUAGES CXX)
+project(BriansHypervisor VERSION 0.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,8 @@ set(SOURCES
     src/core/loader.cpp
     src/core/smp.cpp
     src/core/fdt.cpp
+    src/core/snapshot.cpp
+    src/core/gdb_stub.cpp
     src/devices/pl011_uart.cpp
     src/devices/virtio_blk.cpp
     src/devices/virtio_gpu.cpp
