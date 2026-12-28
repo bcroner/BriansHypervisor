@@ -67,14 +67,17 @@ void run_gui_window(VirtioGpu& gpu, VirtioInput* input, std::atomic<bool>& vm_ru
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp finishLaunching];
 
-        NSRect frame = NSMakeRect(100, 100, gpu.width(), gpu.height());
+        NSRect frame = NSMakeRect(0, 0, gpu.width(), gpu.height());
         NSWindow* window = [[NSWindow alloc]
             initWithContentRect:frame
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable)
             backing:NSBackingStoreBuffered
             defer:NO];
-        [window setTitle:@"BriansHypervisor - VirtIO-GPU & HID Display"];
+        [window setTitle:@"BriansHypervisor - VirtIO-GPU Display"];
+        [window setReleasedWhenClosed:NO];
+        [window center];
         [window setAcceptsMouseMovedEvents:YES];
 
         BhvDisplayView* view = [[BhvDisplayView alloc] initWithFrame:frame];
@@ -82,6 +85,7 @@ void run_gui_window(VirtioGpu& gpu, VirtioInput* input, std::atomic<bool>& vm_ru
         view->input = input;
         [window setContentView:view];
         [window makeFirstResponder:view];
+        [window orderFrontRegardless];
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
 
@@ -94,6 +98,7 @@ void run_gui_window(VirtioGpu& gpu, VirtioInput* input, std::atomic<bool>& vm_ru
                 [NSApp sendEvent:event];
             }
             [view setNeedsDisplay:YES];
+            [window displayIfNeeded];
             [NSThread sleepForTimeInterval:0.033];
         }
         vm_running.store(false);
