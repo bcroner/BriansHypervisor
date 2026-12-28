@@ -8,11 +8,25 @@
 @public
     bhv::VirtioGpu* gpu;
     bhv::VirtioInput* input;
-    std::vector<uint32_t> pixels;
+    std::vector<uint32_t>* pixels;
 }
 @end
 
 @implementation BhvDisplayView
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        pixels = new std::vector<uint32_t>();
+    }
+    return self;
+}
+
+- (void)dealloc {
+    delete pixels;
+    pixels = nullptr;
+    [super dealloc];
+}
+
 - (BOOL)acceptsFirstResponder { return YES; }
 
 - (void)keyDown:(NSEvent*)event {
@@ -37,15 +51,16 @@
 - (void)mouseUp:(NSEvent*)event { [self sendMouse:event btn:0x110 val:0]; }
 
 - (void)drawRect:(NSRect)dirtyRect {
-    if (!gpu) return;
-    gpu->copy_framebuffer(pixels);
+    (void)dirtyRect;
+    if (!gpu || !pixels) return;
+    gpu->copy_framebuffer(*pixels);
     uint32_t w = gpu->width();
     uint32_t h = gpu->height();
-    if (pixels.size() < w * h) return;
+    if (pixels->size() < static_cast<size_t>(w) * h) return;
 
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(
-        pixels.data(), w, h, 8, w * 4, cs,
+        pixels->data(), w, h, 8, w * 4, cs,
         static_cast<uint32_t>(kCGImageAlphaNoneSkipFirst) | static_cast<uint32_t>(kCGBitmapByteOrder32Little)
     );
     if (ctx) {
@@ -71,12 +86,13 @@
 
 @implementation BhvAppDelegate
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
+    (void)notification;
     [window center];
     [window makeKeyAndOrderFront:nil];
     [window orderFrontRegardless];
     [NSApp activateIgnoringOtherApps:YES];
 
-    [NSTimer scheduledTimerWithTimeInterval:0.016
+    [NSTimer scheduledTimerWithTimeInterval:0.033
                                      repeats:YES
                                        block:^(NSTimer* timer) {
         if (!vm_running->load() || ![window isVisible]) {
@@ -100,10 +116,12 @@
 }
 
 - (void)windowWillClose:(NSNotification*)notification {
+    (void)notification;
     if (vm_running) vm_running->store(false);
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {
+    (void)sender;
     return YES;
 }
 @end
