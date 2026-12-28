@@ -2,9 +2,10 @@ class Bhv < Formula
   desc "Clean-room Type-1 / Type-2 Cross-Platform Hypervisor for Apple Silicon & Linux"
   homepage "https://github.com/bcroner/BriansHypervisor"
   url "https://github.com"
-  sha256 "b8f096196b9fe603180072ef0406bae45e5deaf00c69ad5e756b62acc6785c17"
+  version "1.0.1"
+  sha256 "4bb75db2e02aba8567468ac1e0157251954ad8da4941c8616791e396c0d6c109"
   license "AGPL-3.0-or-later"
-  head "https://github.com/bcroner/BriansHypervisor.git", branch: "main"
+  head "https://github.com", branch: "main"
 
   depends_on "cmake" => :build
   depends_on :macos
