@@ -3,3 +3,4 @@ build/
 *.dSYM/
 *.o
 *.a
+guests/
