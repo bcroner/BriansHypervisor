@@ -205,7 +205,7 @@ std::vector<uint8_t> FdtBuilder::build(const FdtConfig& cfg) {
         b.end_node();
     }
 
-    if (cfg.has_virtio_gpu) {
+    if (cfg.has_virtio_net) { b.begin_node("virtio_mmio@c000000"); b.prop_string("compatible", "virtio,mmio"); b.prop_u32_array("reg", {0x0, 0x0C000000, 0x0, 0x00001000}); b.prop_u32_array("interrupts", {0, 18, 1}); b.end_node(); } if (cfg.has_virtio_input) { b.begin_node("virtio_mmio@d000000"); b.prop_string("compatible", "virtio,mmio"); b.prop_u32_array("reg", {0x0, 0x0D000000, 0x0, 0x00001000}); b.prop_u32_array("interrupts", {0, 19, 1}); b.end_node(); } if (cfg.has_virtio_gpu) {
         b.begin_node("virtio_mmio@b000000");
         b.prop_string("compatible", "virtio,mmio");
         b.prop_u32_array("reg", {0x0, 0x0B000000, 0x0, 0x00001000});

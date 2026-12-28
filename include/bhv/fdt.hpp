@@ -11,6 +11,8 @@ struct FdtConfig {
     uint32_t num_cpus = 4;
     bool has_virtio_blk = false;
     bool has_virtio_gpu = false;
+    bool has_virtio_net = false;
+    bool has_virtio_input = false;
     uint64_t initrd_start = 0;
     uint64_t initrd_end = 0;
     std::string bootargs = "console=ttyAMA0 earlycon=pl011,0x09000000";

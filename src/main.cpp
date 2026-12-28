@@ -5,6 +5,7 @@
 #include "bhv/smp.hpp"
 #include "bhv/fdt.hpp"
 #include "bhv/gpu.hpp"
+#include "bhv/net_input.hpp"
 #include <iostream>
 #include <fstream>
 #include <vector>
@@ -27,39 +28,32 @@ int main(int argc, char** argv) {
     size_t ram_mb = 256;
     uint32_t num_cpus = 4;
     bool enable_gui = false;
+    bool enable_net = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "--kernel" && i + 1 < argc) {
-            kernel_path = argv[++i];
-        } else if (arg == "--initrd" && i + 1 < argc) {
-            initrd_path = argv[++i];
-        } else if (arg == "--disk" && i + 1 < argc) {
-            disk_path = argv[++i];
-        } else if (arg == "--ram" && i + 1 < argc) {
-            ram_mb = std::stoull(argv[++i]);
-        } else if (arg == "--cpus" && i + 1 < argc) {
-            num_cpus = static_cast<uint32_t>(std::stoul(argv[++i]));
-        } else if (arg == "--cmdline" && i + 1 < argc) {
-            cmdline = argv[++i];
-        } else if (arg == "--dump-dtb" && i + 1 < argc) {
-            dump_dtb_path = argv[++i];
-        } else if (arg == "--gui") {
-            enable_gui = true;
-        } else if (arg == "--help") {
+        if (arg == "--kernel" && i + 1 < argc) kernel_path = argv[++i];
+        else if (arg == "--initrd" && i + 1 < argc) initrd_path = argv[++i];
+        else if (arg == "--disk" && i + 1 < argc) disk_path = argv[++i];
+        else if (arg == "--ram" && i + 1 < argc) ram_mb = std::stoull(argv[++i]);
+        else if (arg == "--cpus" && i + 1 < argc) num_cpus = static_cast<uint32_t>(std::stoul(argv[++i]));
+        else if (arg == "--cmdline" && i + 1 < argc) cmdline = argv[++i];
+        else if (arg == "--dump-dtb" && i + 1 < argc) dump_dtb_path = argv[++i];
+        else if (arg == "--gui") enable_gui = true;
+        else if (arg == "--net") enable_net = true;
+        else if (arg == "--help") {
             std::cout << "Usage: bhv [--cpus <N>] [--kernel <Image|elf|macho>] [--initrd <cpio.gz>] "
-                      << "[--disk <img>] [--ram <MB>] [--cmdline <str>] [--gui] [--dump-dtb <out.dtb>]\n";
+                      << "[--disk <img>] [--ram <MB>] [--net] [--gui] [--cmdline <str>]\n";
             return 0;
         }
     }
 
     if (num_cpus == 0) num_cpus = 1;
-    std::cout << "=== BriansHypervisor v0.5.0 (" << num_cpus << " vCPUs, GNU AGPL-3.0-or-later) ===\n";
+    std::cout << "=== BriansHypervisor v0.6.0 (" << num_cpus << " vCPUs, GNU AGPL-3.0-or-later) ===\n";
 
 #ifdef __APPLE__
     if (hv_vm_create(nullptr) != HV_SUCCESS) {
         std::cerr << "[BHV] Failed to initialize macOS Hypervisor.framework VM.\n";
-        std::cerr << "      Run: codesign --entitlements entitlements.plist --force -s - ./build/bhv\n";
         return 1;
     }
 #endif
@@ -79,10 +73,18 @@ int main(int argc, char** argv) {
             std::cout << "[BHV] Attached VirtIO-blk image: " << disk_path << "\n";
         }
 
+        std::unique_ptr<bhv::VirtioNet> net;
+        if (enable_net) {
+            net = std::make_unique<bhv::VirtioNet>(ram);
+            std::cout << "[BHV] Enabled VirtIO-Net (MAC 52:54:00:42:48:56, GW 10.0.2.2) at 0x0C000000\n";
+        }
+
         std::unique_ptr<bhv::VirtioGpu> gpu;
+        std::unique_ptr<bhv::VirtioInput> input;
         if (enable_gui) {
             gpu = std::make_unique<bhv::VirtioGpu>(800, 600, ram);
-            std::cout << "[BHV] Enabled VirtIO-GPU 2D Display (800x600) at 0x0B000000\n";
+            input = std::make_unique<bhv::VirtioInput>(ram);
+            std::cout << "[BHV] Enabled VirtIO-GPU (0x0B000000) & VirtIO-Input HID (0x0D000000)\n";
         }
 
         uint64_t dtb_offset = ram_size - 0x200000;
@@ -92,9 +94,7 @@ int main(int argc, char** argv) {
         uint64_t initrd_end = 0;
         if (!initrd_path.empty()) {
             std::ifstream initrd_file(initrd_path, std::ios::binary | std::ios::ate);
-            if (!initrd_file) {
-                throw std::runtime_error("[BHV] Failed to open initrd: " + initrd_path);
-            }
+            if (!initrd_file) throw std::runtime_error("[BHV] Failed to open initrd: " + initrd_path);
             size_t initrd_size = static_cast<size_t>(initrd_file.tellg());
             initrd_file.seekg(0, std::ios::beg);
             std::vector<uint8_t> initrd_buf(initrd_size);
@@ -114,6 +114,8 @@ int main(int argc, char** argv) {
         fdt_cfg.num_cpus = num_cpus;
         fdt_cfg.has_virtio_blk = (blk != nullptr);
         fdt_cfg.has_virtio_gpu = (gpu != nullptr);
+        fdt_cfg.has_virtio_net = (net != nullptr);
+        fdt_cfg.has_virtio_input = (input != nullptr);
         fdt_cfg.initrd_start = initrd_start;
         fdt_cfg.initrd_end = initrd_end;
         fdt_cfg.bootargs = cmdline;
@@ -121,42 +123,20 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> dtb = bhv::FdtBuilder::build(fdt_cfg);
         ram.load_binary(dtb_offset, dtb.data(), dtb.size());
 
-        std::cout << "[BHV] Injected FDT (.dtb, " << dtb.size()
-                  << " bytes) at GPA 0x" << std::hex << dtb_gpa << std::dec << " -> X0\n";
-
-        if (!dump_dtb_path.empty()) {
-            std::ofstream out_dtb(dump_dtb_path, std::ios::binary);
-            out_dtb.write(reinterpret_cast<const char*>(dtb.data()), dtb.size());
-        }
-
         uint64_t entry_gpa = RAM_BASE;
         if (!kernel_path.empty()) {
             auto loaded = bhv::KernelLoader::load(kernel_path, ram, RAM_BASE);
             entry_gpa = loaded.entry_gpa;
-            const char* fmt = (loaded.format == bhv::BinaryFormat::Arm64LinuxImage) ? "ARM64 Linux Image" :
-                              (loaded.format == bhv::BinaryFormat::Elf64) ? "ELF64" :
-                              (loaded.format == bhv::BinaryFormat::MachO64) ? "Mach-O 64" : "Raw Binary";
-            std::cout << "[BHV] Loaded " << fmt << " (" << loaded.bytes_loaded
-                      << " bytes), entry GPA: 0x" << std::hex << entry_gpa << std::dec << "\n";
             uart.enable_raw_stdin();
         } else {
             const uint32_t demo[] = {
-                0xB9400008,
-                0x52A1BFC9, 0x7281BA09,
-                0x6B09011F,
-                0x54000241,
+                0xB9400008, 0x52A1BFC9, 0x7281BA09, 0x6B09011F, 0x54000241,
                 0xD2A12005,
-                0xD28008C6, 0x390000A6,
-                0xD2800886, 0x390000A6,
-                0xD2800A86, 0x390000A6,
-                0xD2800406, 0x390000A6,
-                0xD28009E6, 0x390000A6,
-                0xD2800966, 0x390000A6,
-                0xD2800426, 0x390000A6,
-                0xD2800406, 0x390000A6,
-                0xD2800146, 0x390000A6,
-                0xD2800100, 0xF2B08000,
-                0xD4000002
+                0xD28008C6, 0x390000A6, 0xD2800886, 0x390000A6,
+                0xD2800A86, 0x390000A6, 0xD2800406, 0x390000A6,
+                0xD28009E6, 0x390000A6, 0xD2800966, 0x390000A6,
+                0xD2800426, 0x390000A6, 0xD2800146, 0x390000A6,
+                0xD2800100, 0xF2B08000, 0xD4000002
             };
             ram.load_binary(0, demo, sizeof(demo));
         }
@@ -184,49 +164,48 @@ int main(int argc, char** argv) {
 
                 bhv::VmExit exit_info{};
                 while (vm_running.load() && vcpu->run(exit_info)) {
-                    if (gic.has_pending_irq(cpu_id)) {
-                        vcpu->inject_irq(0);
-                    } else {
-                        vcpu->clear_irq();
+                    if (cpu_id == 0) {
+                        if (net && net->has_irq()) gic.assert_irq(18, 0);
+                        if (input && input->has_irq()) gic.assert_irq(19, 0);
                     }
+                    if (gic.has_pending_irq(cpu_id)) vcpu->inject_irq(0);
+                    else vcpu->clear_irq();
 
                     if (exit_info.reason == bhv::ExitReason::MmioWrite) {
                         std::lock_guard<std::mutex> lock(io_mtx);
-                        if (exit_info.address >= bhv::Pl011Uart::MMIO_BASE &&
-                            exit_info.address < bhv::Pl011Uart::MMIO_BASE + bhv::Pl011Uart::MMIO_SIZE) {
-                            uart.write(exit_info.address - bhv::Pl011Uart::MMIO_BASE, exit_info.data);
-                        } else if (blk && exit_info.address >= bhv::VirtioBlk::MMIO_BASE &&
-                                   exit_info.address < bhv::VirtioBlk::MMIO_BASE + bhv::VirtioBlk::MMIO_SIZE) {
-                            blk->write(exit_info.address - bhv::VirtioBlk::MMIO_BASE, exit_info.data);
-                        } else if (gpu && exit_info.address >= bhv::VirtioGpu::MMIO_BASE &&
-                                   exit_info.address < bhv::VirtioGpu::MMIO_BASE + bhv::VirtioGpu::MMIO_SIZE) {
-                            gpu->write(exit_info.address - bhv::VirtioGpu::MMIO_BASE, exit_info.data);
-                        } else if (exit_info.address >= bhv::GicV2::GICD_BASE &&
-                                   exit_info.address < bhv::GicV2::GICD_BASE + bhv::GicV2::GICD_SIZE) {
-                            gic.write_dist(exit_info.address - bhv::GicV2::GICD_BASE, exit_info.data);
-                        } else if (exit_info.address >= bhv::GicV2::GICC_BASE &&
-                                   exit_info.address < bhv::GicV2::GICC_BASE + bhv::GicV2::GICC_SIZE) {
-                            gic.write_cpu(cpu_id, exit_info.address - bhv::GicV2::GICC_BASE, exit_info.data);
-                        }
+                        uint64_t a = exit_info.address;
+                        if (a >= bhv::Pl011Uart::MMIO_BASE && a < bhv::Pl011Uart::MMIO_BASE + bhv::Pl011Uart::MMIO_SIZE)
+                            uart.write(a - bhv::Pl011Uart::MMIO_BASE, exit_info.data);
+                        else if (blk && a >= bhv::VirtioBlk::MMIO_BASE && a < bhv::VirtioBlk::MMIO_BASE + bhv::VirtioBlk::MMIO_SIZE)
+                            blk->write(a - bhv::VirtioBlk::MMIO_BASE, exit_info.data);
+                        else if (gpu && a >= bhv::VirtioGpu::MMIO_BASE && a < bhv::VirtioGpu::MMIO_BASE + bhv::VirtioGpu::MMIO_SIZE)
+                            gpu->write(a - bhv::VirtioGpu::MMIO_BASE, exit_info.data);
+                        else if (net && a >= bhv::VirtioNet::MMIO_BASE && a < bhv::VirtioNet::MMIO_BASE + bhv::VirtioNet::MMIO_SIZE)
+                            net->write(a - bhv::VirtioNet::MMIO_BASE, exit_info.data);
+                        else if (input && a >= bhv::VirtioInput::MMIO_BASE && a < bhv::VirtioInput::MMIO_BASE + bhv::VirtioInput::MMIO_SIZE)
+                            input->write(a - bhv::VirtioInput::MMIO_BASE, exit_info.data);
+                        else if (a >= bhv::GicV2::GICD_BASE && a < bhv::GicV2::GICD_BASE + bhv::GicV2::GICD_SIZE)
+                            gic.write_dist(a - bhv::GicV2::GICD_BASE, exit_info.data);
+                        else if (a >= bhv::GicV2::GICC_BASE && a < bhv::GicV2::GICC_BASE + bhv::GicV2::GICC_SIZE)
+                            gic.write_cpu(cpu_id, a - bhv::GicV2::GICC_BASE, exit_info.data);
                     } else if (exit_info.reason == bhv::ExitReason::MmioRead) {
                         std::lock_guard<std::mutex> lock(io_mtx);
+                        uint64_t a = exit_info.address;
                         uint64_t val = 0;
-                        if (exit_info.address >= bhv::Pl011Uart::MMIO_BASE &&
-                            exit_info.address < bhv::Pl011Uart::MMIO_BASE + bhv::Pl011Uart::MMIO_SIZE) {
-                            val = uart.read(exit_info.address - bhv::Pl011Uart::MMIO_BASE);
-                        } else if (blk && exit_info.address >= bhv::VirtioBlk::MMIO_BASE &&
-                                   exit_info.address < bhv::VirtioBlk::MMIO_BASE + bhv::VirtioBlk::MMIO_SIZE) {
-                            val = blk->read(exit_info.address - bhv::VirtioBlk::MMIO_BASE);
-                        } else if (gpu && exit_info.address >= bhv::VirtioGpu::MMIO_BASE &&
-                                   exit_info.address < bhv::VirtioGpu::MMIO_BASE + bhv::VirtioGpu::MMIO_SIZE) {
-                            val = gpu->read(exit_info.address - bhv::VirtioGpu::MMIO_BASE);
-                        } else if (exit_info.address >= bhv::GicV2::GICD_BASE &&
-                                   exit_info.address < bhv::GicV2::GICD_BASE + bhv::GicV2::GICD_SIZE) {
-                            val = gic.read_dist(exit_info.address - bhv::GicV2::GICD_BASE);
-                        } else if (exit_info.address >= bhv::GicV2::GICC_BASE &&
-                                   exit_info.address < bhv::GicV2::GICC_BASE + bhv::GicV2::GICC_SIZE) {
-                            val = gic.read_cpu(cpu_id, exit_info.address - bhv::GicV2::GICC_BASE);
-                        }
+                        if (a >= bhv::Pl011Uart::MMIO_BASE && a < bhv::Pl011Uart::MMIO_BASE + bhv::Pl011Uart::MMIO_SIZE)
+                            val = uart.read(a - bhv::Pl011Uart::MMIO_BASE);
+                        else if (blk && a >= bhv::VirtioBlk::MMIO_BASE && a < bhv::VirtioBlk::MMIO_BASE + bhv::VirtioBlk::MMIO_SIZE)
+                            val = blk->read(a - bhv::VirtioBlk::MMIO_BASE);
+                        else if (gpu && a >= bhv::VirtioGpu::MMIO_BASE && a < bhv::VirtioGpu::MMIO_BASE + bhv::VirtioGpu::MMIO_SIZE)
+                            val = gpu->read(a - bhv::VirtioGpu::MMIO_BASE);
+                        else if (net && a >= bhv::VirtioNet::MMIO_BASE && a < bhv::VirtioNet::MMIO_BASE + bhv::VirtioNet::MMIO_SIZE)
+                            val = net->read(a - bhv::VirtioNet::MMIO_BASE);
+                        else if (input && a >= bhv::VirtioInput::MMIO_BASE && a < bhv::VirtioInput::MMIO_BASE + bhv::VirtioInput::MMIO_SIZE)
+                            val = input->read(a - bhv::VirtioInput::MMIO_BASE);
+                        else if (a >= bhv::GicV2::GICD_BASE && a < bhv::GicV2::GICD_BASE + bhv::GicV2::GICD_SIZE)
+                            val = gic.read_dist(a - bhv::GicV2::GICD_BASE);
+                        else if (a >= bhv::GicV2::GICC_BASE && a < bhv::GicV2::GICC_BASE + bhv::GICC_SIZE)
+                            val = gic.read_cpu(cpu_id, a - bhv::GicV2::GICC_BASE);
                         vcpu->complete_mmio_read(val);
                     } else if (exit_info.reason == bhv::ExitReason::Hypercall) {
                         int64_t psci_ret = psci.handle_hvc(
@@ -234,11 +213,8 @@ int main(int argc, char** argv) {
                             exit_info.args[2], exit_info.args[3], vm_running
                         );
                         vcpu->set_gpr(0, static_cast<uint64_t>(psci_ret));
-                        if (static_cast<uint32_t>(exit_info.args[0]) == bhv::PsciController::CPU_OFF) {
-                            break;
-                        }
-                    } else if (exit_info.reason == bhv::ExitReason::Halt ||
-                               exit_info.reason == bhv::ExitReason::Shutdown) {
+                        if (static_cast<uint32_t>(exit_info.args[0]) == bhv::PsciController::CPU_OFF) break;
+                    } else if (exit_info.reason == bhv::ExitReason::Halt || exit_info.reason == bhv::ExitReason::Shutdown) {
                         vm_running.store(false);
                         break;
                     }
@@ -247,7 +223,7 @@ int main(int argc, char** argv) {
         }
 
         if (gpu) {
-            bhv::run_gui_window(*gpu, vm_running);
+            bhv::run_gui_window(*gpu, input.get(), vm_running);
         }
 
         for (auto& t : threads) {

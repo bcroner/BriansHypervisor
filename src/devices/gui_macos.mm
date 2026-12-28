@@ -2,15 +2,40 @@
 #import <Cocoa/Cocoa.h>
 #include "bhv/gpu.hpp"
 #include <vector>
+#include <algorithm>
 
 @interface BhvDisplayView : NSView {
 @public
     bhv::VirtioGpu* gpu;
+    bhv::VirtioInput* input;
     std::vector<uint32_t> pixels;
 }
 @end
 
 @implementation BhvDisplayView
+- (BOOL)acceptsFirstResponder { return YES; }
+
+- (void)keyDown:(NSEvent*)event {
+    if (input) input->push_key(static_cast<uint16_t>([event keyCode]), true);
+}
+
+- (void)keyUp:(NSEvent*)event {
+    if (input) input->push_key(static_cast<uint16_t>([event keyCode]), false);
+}
+
+- (void)sendMouse:(NSEvent*)event btn:(uint16_t)btn val:(int32_t)val {
+    if (!input || !gpu) return;
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    uint32_t x = static_cast<uint32_t>(std::clamp<double>((p.x / self.bounds.size.width) * 32767.0, 0.0, 32767.0));
+    uint32_t y = static_cast<uint32_t>(std::clamp<double>(((self.bounds.size.height - p.y) / self.bounds.size.height) * 32767.0, 0.0, 32767.0));
+    input->push_pointer(x, y, btn, val);
+}
+
+- (void)mouseMoved:(NSEvent*)event { [self sendMouse:event btn:0 val:0]; }
+- (void)mouseDragged:(NSEvent*)event { [self sendMouse:event btn:0 val:0]; }
+- (void)mouseDown:(NSEvent*)event { [self sendMouse:event btn:0x110 val:1]; }
+- (void)mouseUp:(NSEvent*)event { [self sendMouse:event btn:0x110 val:0]; }
+
 - (void)drawRect:(NSRect)dirtyRect {
     if (!gpu) return;
     gpu->copy_framebuffer(pixels);
@@ -38,7 +63,7 @@
 
 namespace bhv {
 
-void run_gui_window(VirtioGpu& gpu, std::atomic<bool>& vm_running) {
+void run_gui_window(VirtioGpu& gpu, VirtioInput* input, std::atomic<bool>& vm_running) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -49,11 +74,14 @@ void run_gui_window(VirtioGpu& gpu, std::atomic<bool>& vm_running) {
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable)
             backing:NSBackingStoreBuffered
             defer:NO];
-        [window setTitle:@"BriansHypervisor - VirtIO-GPU Display"];
+        [window setTitle:@"BriansHypervisor - VirtIO-GPU & HID Display"];
+        [window setAcceptsMouseMovedEvents:YES];
 
         BhvDisplayView* view = [[BhvDisplayView alloc] initWithFrame:frame];
         view->gpu = &gpu;
+        view->input = input;
         [window setContentView:view];
+        [window makeFirstResponder:view];
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
 

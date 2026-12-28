@@ -1,5 +1,6 @@
 #pragma once
 #include "bhv/memory.hpp"
+#include "bhv/net_input.hpp"
 #include <cstdint>
 #include <vector>
 #include <unordered_map>
@@ -54,6 +55,6 @@ private:
     std::vector<uint32_t> framebuffer_;
 };
 
-void run_gui_window(VirtioGpu& gpu, std::atomic<bool>& vm_running);
+void run_gui_window(VirtioGpu& gpu, VirtioInput* input, std::atomic<bool>& vm_running);
 
 }
