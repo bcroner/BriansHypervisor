@@ -8,7 +8,7 @@ GicV2::GicV2(uint32_t num_cpus)
       gicc_ctlr_(num_cpus, 0),
       gicc_pmr_(num_cpus, 0xFF),
       pending_irqs_(num_cpus) {
-    irq_enabled_[0] = 0xFFFF0000U; // Enable PPIs 16..31 (including PPI 27 Virtual Timer)
+    irq_enabled_[0] = 0xFFFF0000U;
 }
 
 uint64_t GicV2::read_dist(uint64_t offset) {
@@ -33,6 +33,20 @@ void GicV2::write_dist(uint64_t offset, uint64_t value) {
     } else if (offset >= 0x180 && offset < 0x200) {
         size_t idx = (offset - 0x180) / 4;
         if (idx < 32) irq_enabled_[idx] &= ~static_cast<uint32_t>(value);
+    } else if (offset == 0xF00) {
+        // GICD_SGIR: Software Generated Interrupt (IPI for Linux SMP)
+        uint32_t sgi_id = static_cast<uint32_t>(value & 0x0F);
+        uint32_t target_list = static_cast<uint32_t>((value >> 16) & 0xFF);
+        uint32_t filter = static_cast<uint32_t>((value >> 24) & 0x03);
+        for (uint32_t cpu = 0; cpu < num_cpus_; ++cpu) {
+            bool match = (filter == 1) || (filter == 0 && (target_list & (1U << cpu)));
+            if (match && (gicd_ctlr_ & 1) && (gicc_ctlr_[cpu] & 1)) {
+                auto& q = pending_irqs_[cpu];
+                if (std::find(q.begin(), q.end(), sgi_id) == q.end()) {
+                    q.push_back(sgi_id);
+                }
+            }
+        }
     }
 }
 
@@ -55,6 +69,7 @@ void GicV2::write_cpu(uint32_t cpu_id, uint64_t offset, uint64_t value) {
     if (cpu_id >= num_cpus_) return;
     if (offset == 0x000) gicc_ctlr_[cpu_id] = static_cast<uint32_t>(value);
     else if (offset == 0x004) gicc_pmr_[cpu_id] = static_cast<uint32_t>(value);
+    (void)value;
 }
 
 void GicV2::assert_irq(uint32_t irq_id, uint32_t target_cpu) {
