@@ -32,7 +32,7 @@ public:
         while (true) {
             uint64_t cntv_ctl = 0;
             hv_vcpu_get_sys_reg(vcpu_, HV_SYS_REG_CNTV_CTL_EL0, &cntv_ctl);
-            if ((cntv_ctl & 3ULL) == 1ULL) {
+            if ((cntv_ctl & 7ULL) == 1ULL) {
                 hv_vcpu_set_vtimer_mask(vcpu_, false);
             } else {
                 hv_vcpu_set_vtimer_mask(vcpu_, true);
