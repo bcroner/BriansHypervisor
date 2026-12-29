@@ -85,6 +85,9 @@ public:
                         hv_vcpu_get_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + i), &out_exit.args[i]);
                     }
                     out_exit.data = out_exit.args[0];
+                    uint64_t pc = 0;
+                    hv_vcpu_get_reg(vcpu_, HV_REG_PC, &pc);
+                    hv_vcpu_set_reg(vcpu_, HV_REG_PC, pc + 4);
                     return true;
                 }
             } else if (exit_info_->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
