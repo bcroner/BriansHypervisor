@@ -18,7 +18,7 @@ public:
         uint64_t mpidr = (1ULL << 31) | (id & 0xFF);
         hv_vcpu_set_sys_reg(vcpu_, HV_SYS_REG_MPIDR_EL1, mpidr);
         hv_vcpu_set_sys_reg(vcpu_, HV_SYS_REG_CPACR_EL1, 3ULL << 20);
-        hv_vcpu_set_vtimer_mask(vcpu_, false);
+        hv_vcpu_set_vtimer_mask(vcpu_, true);
     }
 
     ~HvfArm64VCpu() override {
@@ -29,9 +29,9 @@ public:
 
     bool run(VmExit& out_exit) override {
         while (true) {
-            uint64_t cntv_ctl = 0;
-            hv_vcpu_get_sys_reg(vcpu_, HV_SYS_REG_CNTV_CTL_EL0, &cntv_ctl);
-            if ((cntv_ctl & 1) && !(cntv_ctl & 2) && !(cntv_ctl & 4)) {
+            uint64_t ctl = 0;
+            hv_vcpu_get_sys_reg(vcpu_, HV_SYS_REG_CNTV_CTL_EL0, &ctl);
+            if ((ctl & 7ULL) == 1ULL) {
                 hv_vcpu_set_vtimer_mask(vcpu_, false);
             }
 
@@ -43,23 +43,12 @@ public:
                 uint64_t syndrome = exit_info_->exception.syndrome;
                 uint32_t ec = (syndrome >> 26) & 0x3F;
 
-                if (ec == 0x18) {
-                    bool is_read = (syndrome & 1) != 0;
-                    uint32_t rt = (syndrome >> 5) & 0x1F;
-                    if (is_read && rt < 31) {
-                        hv_vcpu_set_reg(vcpu_, static_cast<hv_reg_t>(HV_REG_X0 + rt), 0);
-                    }
-                    uint64_t pc = 0;
-                    hv_vcpu_get_reg(vcpu_, HV_REG_PC, &pc);
-                    hv_vcpu_set_reg(vcpu_, HV_REG_PC, pc + 4);
-                    continue;
-                } else if (ec == 0x01) {
+                if (ec == 0x01) {
                     uint64_t pc = 0;
                     hv_vcpu_get_reg(vcpu_, HV_REG_PC, &pc);
                     hv_vcpu_set_reg(vcpu_, HV_REG_PC, pc + 4);
                     continue;
                 } else if (ec == 0x18) {
-                    // Trapped MSR/MRS system register access
                     bool is_read = (syndrome & 1) != 0;
                     uint32_t rt = (syndrome >> 5) & 0x1F;
                     if (is_read && rt < 31) {
@@ -98,6 +87,7 @@ public:
                     return true;
                 }
             } else if (exit_info_->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
+                hv_vcpu_set_vtimer_mask(vcpu_, true);
                 out_exit.reason = ExitReason::InterruptWindow;
                 return true;
             } else if (exit_info_->reason == HV_EXIT_REASON_CANCELED) {
