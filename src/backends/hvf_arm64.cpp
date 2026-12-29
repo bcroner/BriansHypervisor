@@ -17,7 +17,6 @@ public:
         hv_vcpu_set_reg(vcpu_, HV_REG_CPSR, 0x3c5);
         uint64_t mpidr = (1ULL << 31) | (id & 0xFF);
         hv_vcpu_set_sys_reg(vcpu_, HV_SYS_REG_MPIDR_EL1, mpidr);
-        hv_vcpu_set_sys_reg(vcpu_, HV_SYS_REG_SCTLR_EL1, 0x00C50838ULL);
         hv_vcpu_set_sys_reg(vcpu_, HV_SYS_REG_CPACR_EL1, 3ULL << 20);
         hv_vcpu_set_vtimer_mask(vcpu_, true);
     }
