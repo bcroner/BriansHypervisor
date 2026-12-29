@@ -166,7 +166,7 @@ LoadedKernel KernelLoader::load(const std::string& path, GuestMemory& mem, uint6
     }
 
     mem.load_binary(0, buf.data(), file_size);
-    return {BinaryFormat::RawBinary, ram_base, file_size};
+    return {BinaryFormat::FlatBinary, ram_base, file_size};
 }
 
 }
