@@ -108,7 +108,7 @@ LoadedKernel KernelLoader::load(const std::string& path, GuestMemory& mem, uint6
             }
         }
         uint64_t entry = (ehdr.e_entry >= ram_base) ? ehdr.e_entry : ram_base;
-        return {entry, 0, "ELF64"};
+        return {BinaryFormat::Elf64, entry, file_size};
     }
 
     if (file_size >= sizeof(MachHeader64)) {
@@ -151,7 +151,7 @@ LoadedKernel KernelLoader::load(const std::string& path, GuestMemory& mem, uint6
                 cmd_off += lc.cmdsize;
             }
             uint64_t entry = ram_base + (entry_vm - lowest_vm);
-            return {entry, 0, "Mach-O 64-bit"};
+            return {BinaryFormat::MachO64, entry, file_size};
         }
     }
 
@@ -161,12 +161,12 @@ LoadedKernel KernelLoader::load(const std::string& path, GuestMemory& mem, uint6
         if (hdr.magic == 0x644D5241) {
             uint64_t load_offset = (hdr.text_offset > 0) ? hdr.text_offset : 0x200000ULL;
             mem.load_binary(load_offset, buf.data(), file_size);
-            return {ram_base + load_offset, 0, "ARM64 Linux Image"};
+            return {BinaryFormat::Arm64LinuxImage, ram_base + load_offset, file_size};
         }
     }
 
     mem.load_binary(0, buf.data(), file_size);
-    return {ram_base, 0, "Raw Binary"};
+    return {BinaryFormat::RawBinary, ram_base, file_size};
 }
 
 }
