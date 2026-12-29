@@ -159,7 +159,7 @@ LoadedKernel KernelLoader::load(const std::string& path, GuestMemory& mem, uint6
         Arm64LinuxHeader hdr{};
         std::memcpy(&hdr, buf.data(), sizeof(hdr));
         if (hdr.magic == 0x644D5241) {
-            uint64_t load_offset = (hdr.text_offset > 0) ? hdr.text_offset : 0x200000ULL;
+            uint64_t load_offset = 0;
             mem.load_binary(load_offset, buf.data(), file_size);
             return {BinaryFormat::Arm64LinuxImage, ram_base + load_offset, file_size};
         }
