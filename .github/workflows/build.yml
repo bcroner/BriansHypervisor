@@ -15,6 +15,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Configure CMake
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -22,3 +24,19 @@ jobs:
       - name: Codesign on macOS
         if: runner.os == 'macOS'
         run: codesign --entitlements entitlements.plist --force -s - ./build/bhv
+
+  guest-virtio-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install ARM64 Toolchain & QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu qemu-system-arm
+      - name: Build & Run BriansSoftwareNet Guest Test
+        run: |
+          ./scripts/build_guest_test.sh
+          timeout 8s qemu-system-aarch64 -M virt -cpu cortex-a53 -m 128M -nographic             -device virtio-keyboard-device             -netdev user,id=net0 -device virtio-net-device,netdev=net0             -kernel build/bsnet_guest_test.elf | tee guest.log || true
+          grep -q "Guest Test] PASS" guest.log

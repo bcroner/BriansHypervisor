@@ -17,12 +17,33 @@ if [ ! -f "${GUEST_DIR}/initramfs-virt" ]; then
     curl -fL "${ALPINE_BASE}/initramfs-virt" -o "${GUEST_DIR}/initramfs-virt"
 fi
 
-if file "${GUEST_DIR}/vmlinuz-virt" | grep -q "gzip compressed"; then
-    echo "[BHV] Decompressing gzip-compressed ARM64 Linux Image..."
-    gunzip -c "${GUEST_DIR}/vmlinuz-virt" > "${GUEST_DIR}/Image"
-else
-    cp "${GUEST_DIR}/vmlinuz-virt" "${GUEST_DIR}/Image"
-fi
+python3 - "${GUEST_DIR}/vmlinuz-virt" "${GUEST_DIR}/Image" << 'PY'
+import sys, zlib
+
+src, dst = sys.argv[1], sys.argv[2]
+data = open(src, "rb").read()
+
+if len(data) >= 0x40 and data[0x38:0x3C] == b"ARM\x64":
+    open(dst, "wb").write(data)
+    print("[BHV] Raw ARM64 Linux Image ready.")
+    sys.exit(0)
+
+# Scan for embedded gzip stream (EFI zboot / vmlinuz)
+pos = 0
+while True:
+    idx = data.find(b"\x1f\x8b\x08", pos)
+    if idx < 0:
+        raise SystemExit("[BHV] Could not locate embedded gzip Linux Image in vmlinuz-virt")
+    try:
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data[idx:])
+        if len(dec) >= 0x40 and dec[0x38:0x3C] == b"ARM\x64":
+            open(dst, "wb").write(dec)
+            print(f"[BHV] Extracted uncompressed ARM64 Linux Image ({len(dec)} bytes) from offset 0x{idx:x}")
+            sys.exit(0)
+    except Exception:
+        pass
+    pos = idx + 1
+PY
 
 echo "=== Booting ARM64 Linux inside BriansHypervisor (4 SMP CPUs, 1024 MB RAM) ==="
 "${ROOT}/build/bhv" \
