@@ -63,6 +63,9 @@ inline void get_glyph_8x8(char c, uint8_t out[8]) {
         case 'X': out[1]=0x66; out[2]=0x3C; out[3]=0x18; out[4]=0x3C; out[5]=0x66; out[6]=0x66; break;
         case 'Y': out[1]=0x66; out[2]=0x66; out[3]=0x3C; out[4]=0x18; out[5]=0x18; out[6]=0x18; break;
         case 'Z': out[1]=0x7E; out[2]=0x0C; out[3]=0x18; out[4]=0x30; out[5]=0x60; out[6]=0x7E; break;
+        case '+': out[2]=0x18; out[3]=0x7E; out[4]=0x18; break;
+        case '|': for (int i = 0; i < 8; ++i) out[i]=0x18; break;
+        case '\'': out[0]=0x18; out[1]=0x18; out[2]=0x30; break;
         default:  out[1]=0x7E; out[2]=0x42; out[3]=0x42; out[4]=0x42; out[5]=0x42; out[6]=0x7E; break;
     }
 }

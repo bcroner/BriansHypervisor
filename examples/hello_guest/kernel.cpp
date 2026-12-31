@@ -2,10 +2,34 @@
 #include <stddef.h>
 #include "font8x8.hpp"
 
+// The compiler may emit calls to these even in freestanding code.
+extern "C" void* memcpy(void* dst, const void* src, size_t len) {
+    auto* d = static_cast<uint8_t*>(dst);
+    const auto* s = static_cast<const uint8_t*>(src);
+    while (len--) *d++ = *s++;
+    return dst;
+}
+extern "C" void* memset(void* dst, int value, size_t len) {
+    auto* d = static_cast<uint8_t*>(dst);
+    while (len--) *d++ = static_cast<uint8_t>(value);
+    return dst;
+}
+
 namespace {
 
-volatile uint32_t* const UART_DR = reinterpret_cast<volatile uint32_t*>(0x09000000);
-volatile uint32_t* const UART_FR = reinterpret_cast<volatile uint32_t*>(0x09000018);
+// Device register. Accesses must be plain LDR/STR: a hypervisor cannot decode
+// the pre/post-indexed forms a compiler may pick for ordinary volatile pointers.
+struct Reg32 {
+    uint64_t addr;
+    void operator=(uint32_t v) const { asm volatile("str %w0, [%1]" : : "r"(v), "r"(addr) : "memory"); }
+    operator uint32_t() const {
+        uint32_t v;
+        asm volatile("ldr %w0, [%1]" : "=r"(v) : "r"(addr) : "memory");
+        return v;
+    }
+};
+constexpr Reg32 UART_DR{0x09000000};
+constexpr Reg32 UART_FR{0x09000018};
 
 constexpr uint64_t VIRTIO_GPU_BASE   = 0x0B000000;
 constexpr uint64_t VIRTIO_NET_BASE   = 0x0C000000;
@@ -19,9 +43,7 @@ constexpr uint32_t CELL_H = 10 * SCALE;
 constexpr uint32_t MARGIN_X = 24;
 constexpr uint32_t MARGIN_Y = 24;
 
-volatile uint32_t* mmio32(uint64_t base, uint64_t off) {
-    return reinterpret_cast<volatile uint32_t*>(base + off);
-}
+Reg32 mmio32(uint64_t base, uint64_t off) { return Reg32{base + off}; }
 
 void mem_zero(void* dst, size_t len) {
     auto* p = static_cast<uint8_t*>(dst);
@@ -65,20 +87,37 @@ struct alignas(4096) SimpleVirtqueue {
     VirtqUsed used;
 };
 
+// VirtIO 1.0 initialisation up to the point where queues are set up.
+bool virtio_begin(uint64_t base) {
+    if (mmio32(base, 0x000) != 0x74726976) return false;
+    mmio32(base, 0x070) = 0;              // reset
+    mmio32(base, 0x070) = 1 | 2;          // ACKNOWLEDGE | DRIVER
+    mmio32(base, 0x024) = 0;
+    mmio32(base, 0x020) = 0;              // no optional features
+    mmio32(base, 0x024) = 1;
+    mmio32(base, 0x020) = 1;              // VIRTIO_F_VERSION_1
+    mmio32(base, 0x070) = 1 | 2 | 8;      // FEATURES_OK
+    return (mmio32(base, 0x070) & 8) != 0;
+}
+
+void virtio_finish(uint64_t base) {
+    mmio32(base, 0x070) = 1 | 2 | 8 | 4;  // DRIVER_OK
+}
+
 void setup_virtio_queue(uint64_t base, uint32_t q_idx, SimpleVirtqueue& vq) {
     mem_zero(&vq, sizeof(vq));
-    *mmio32(base, 0x030) = q_idx;
-    *mmio32(base, 0x038) = 64;
+    mmio32(base, 0x030) = q_idx;
+    mmio32(base, 0x038) = 64;
     uint64_t desc_gpa = reinterpret_cast<uint64_t>(&vq.desc[0]);
     uint64_t avail_gpa = reinterpret_cast<uint64_t>(&vq.avail);
     uint64_t used_gpa = reinterpret_cast<uint64_t>(&vq.used);
-    *mmio32(base, 0x080) = static_cast<uint32_t>(desc_gpa);
-    *mmio32(base, 0x084) = static_cast<uint32_t>(desc_gpa >> 32);
-    *mmio32(base, 0x090) = static_cast<uint32_t>(avail_gpa);
-    *mmio32(base, 0x094) = static_cast<uint32_t>(avail_gpa >> 32);
-    *mmio32(base, 0x0A0) = static_cast<uint32_t>(used_gpa);
-    *mmio32(base, 0x0A4) = static_cast<uint32_t>(used_gpa >> 32);
-    *mmio32(base, 0x044) = 1;
+    mmio32(base, 0x080) = static_cast<uint32_t>(desc_gpa);
+    mmio32(base, 0x084) = static_cast<uint32_t>(desc_gpa >> 32);
+    mmio32(base, 0x090) = static_cast<uint32_t>(avail_gpa);
+    mmio32(base, 0x094) = static_cast<uint32_t>(avail_gpa >> 32);
+    mmio32(base, 0x0A0) = static_cast<uint32_t>(used_gpa);
+    mmio32(base, 0x0A4) = static_cast<uint32_t>(used_gpa >> 32);
+    mmio32(base, 0x044) = 1;
 }
 
 SimpleVirtqueue g_gpu_vq;
@@ -156,12 +195,14 @@ void gpu_send_cmd(const void* cmd, uint32_t cmd_len) {
     g_gpu_vq.avail.ring[g_gpu_avail_idx % 64] = 0;
     g_gpu_avail_idx++;
     g_gpu_vq.avail.idx = g_gpu_avail_idx;
-    *mmio32(VIRTIO_GPU_BASE, 0x050) = 0;
+    mmio32(VIRTIO_GPU_BASE, 0x050) = 0;
 }
 
 void gpu_flush_screen() {
     if (!g_gpu_active) return;
     show_mouse_cursor();
+    uint32_t transfer_cmd[14] = {0x0105, 0, 0, 0, 0, 0, 0, 0, FB_W, FB_H, 0, 0, 1, 0};
+    gpu_send_cmd(transfer_cmd, sizeof(transfer_cmd));
     uint32_t flush_cmd[12] = {0x0104, 0, 0, 0, 0, 0, 0, 0, FB_W, FB_H, 1, 0};
     gpu_send_cmd(flush_cmd, sizeof(flush_cmd));
 }
@@ -234,7 +275,7 @@ void fb_draw_char(char c) {
 }
 
 void console_putc(char c) {
-    *UART_DR = static_cast<uint32_t>(c);
+    UART_DR = static_cast<uint32_t>(c);
     fb_draw_char(c);
 }
 
@@ -253,11 +294,9 @@ void console_put_hex(uint64_t val) {
 }
 
 void init_gpu() {
-    if (*mmio32(VIRTIO_GPU_BASE, 0x000) != 0x74726976) return;
-
-    *mmio32(VIRTIO_GPU_BASE, 0x070) = 0;
-    *mmio32(VIRTIO_GPU_BASE, 0x070) = 1 | 2 | 4;
+    if (!virtio_begin(VIRTIO_GPU_BASE)) return;
     setup_virtio_queue(VIRTIO_GPU_BASE, 0, g_gpu_vq);
+    virtio_finish(VIRTIO_GPU_BASE);
 
     uint32_t create_cmd[10] = {0x0101, 0, 0, 0, 0, 0, 1, 1, FB_W, FB_H};
     gpu_send_cmd(create_cmd, sizeof(create_cmd));
@@ -265,10 +304,12 @@ void init_gpu() {
     uint8_t attach_cmd[48] = {0};
     uint32_t t_attach = 0x0106;
     uint32_t res_id = 1;
+    uint32_t entries = 1;
     uint64_t fb_gpa = reinterpret_cast<uint64_t>(g_framebuffer);
     uint32_t fb_len = sizeof(g_framebuffer);
     mem_copy(attach_cmd + 0, &t_attach, 4);
     mem_copy(attach_cmd + 24, &res_id, 4);
+    mem_copy(attach_cmd + 28, &entries, 4);
     mem_copy(attach_cmd + 32, &fb_gpa, 8);
     mem_copy(attach_cmd + 40, &fb_len, 4);
     gpu_send_cmd(attach_cmd, sizeof(attach_cmd));
@@ -292,9 +333,7 @@ uint16_t g_input_last_used = 0;
 bool g_input_ready = false;
 
 void init_virtio_input() {
-    if (*mmio32(VIRTIO_INPUT_BASE, 0x000) != 0x74726976) return;
-    *mmio32(VIRTIO_INPUT_BASE, 0x070) = 0;
-    *mmio32(VIRTIO_INPUT_BASE, 0x070) = 1 | 2 | 4;
+    if (!virtio_begin(VIRTIO_INPUT_BASE)) return;
     setup_virtio_queue(VIRTIO_INPUT_BASE, 0, g_input_vq);
 
     for (uint16_t i = 0; i < 64; ++i) {
@@ -302,9 +341,20 @@ void init_virtio_input() {
         g_input_vq.avail.ring[i] = i;
     }
     g_input_vq.avail.idx = 64;
-    *mmio32(VIRTIO_INPUT_BASE, 0x050) = 0;
+    virtio_finish(VIRTIO_INPUT_BASE);
+    mmio32(VIRTIO_INPUT_BASE, 0x050) = 0;
     g_input_ready = true;
 }
+
+// Linux evdev key code -> ASCII (US layout).
+char key_to_ascii(uint16_t code, bool shift) {
+    static const char plain[] = "\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+    static const char shifted[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+    if (code >= sizeof(plain) - 1) return 0;
+    return shift ? shifted[code] : plain[code];
+}
+
+bool g_shift = false;
 
 void stamp_click_dot() {
     if (!g_gpu_active) return;
@@ -325,7 +375,7 @@ char poll_virtio_input() {
     if (!g_input_ready) return 0;
     bool mouse_dirty = false;
 
-    while (g_input_last_used != g_input_vq.used.idx) {
+    while (g_input_last_used != __atomic_load_n(&g_input_vq.used.idx, __ATOMIC_ACQUIRE)) {
         uint16_t slot = g_input_last_used % 64;
         uint32_t desc_id = g_input_vq.used.ring[slot].id & 63;
         VirtioInputEvent ev = g_input_events[desc_id];
@@ -344,11 +394,13 @@ char poll_virtio_input() {
             }
             mouse_dirty = true;
         } else if (ev.type == 1) { // EV_KEY
-            if (ev.code == 0x110 && (ev.value & 0xFFFFU) == 1) {
+            if (ev.code == 0x110 && ev.value == 1) {
                 stamp_click_dot();
                 mouse_dirty = true;
-            } else if ((ev.value & 0xFFFFU) == 1) {
-                char ascii = static_cast<char>((ev.value >> 16) & 0x7F);
+            } else if (ev.code == 42 || ev.code == 54) {   // either Shift key
+                g_shift = ev.value != 0;
+            } else if (ev.value == 1) {
+                char ascii = key_to_ascii(ev.code, g_shift);
                 if (ascii != 0) {
                     if (mouse_dirty) gpu_flush_screen();
                     return ascii;
@@ -371,15 +423,15 @@ uint16_t g_net_tx_idx = 0;
 bool g_net_ready = false;
 
 void init_and_ping_net() {
-    if (*mmio32(VIRTIO_NET_BASE, 0x000) != 0x74726976) {
+    if (mmio32(VIRTIO_NET_BASE, 0x000) != 0x74726976) {
         console_puts("[NET] VIRTIO-NET NOT ATTACHED (PASS --NET).\n");
         return;
     }
     if (!g_net_ready) {
-        *mmio32(VIRTIO_NET_BASE, 0x070) = 0;
-        *mmio32(VIRTIO_NET_BASE, 0x070) = 1 | 2 | 4;
+        if (!virtio_begin(VIRTIO_NET_BASE)) return;
         setup_virtio_queue(VIRTIO_NET_BASE, 0, g_net_rx_vq);
         setup_virtio_queue(VIRTIO_NET_BASE, 1, g_net_tx_vq);
+        virtio_finish(VIRTIO_NET_BASE);
         g_net_ready = true;
     }
 
@@ -387,7 +439,7 @@ void init_and_ping_net() {
     g_net_rx_vq.desc[0] = {reinterpret_cast<uint64_t>(g_net_rx_buf), sizeof(g_net_rx_buf), 2, 0};
     g_net_rx_vq.avail.ring[rx_slot] = 0;
     g_net_rx_vq.avail.idx++;
-    *mmio32(VIRTIO_NET_BASE, 0x050) = 0;
+    mmio32(VIRTIO_NET_BASE, 0x050) = 0;
 
     mem_zero(g_net_tx_buf, 64);
     uint8_t* eth = g_net_tx_buf + 12;
@@ -403,7 +455,7 @@ void init_and_ping_net() {
     g_net_tx_vq.avail.ring[g_net_tx_idx % 64] = 0;
     g_net_tx_idx++;
     g_net_tx_vq.avail.idx = g_net_tx_idx;
-    *mmio32(VIRTIO_NET_BASE, 0x050) = 1;
+    mmio32(VIRTIO_NET_BASE, 0x050) = 1;
 
     uint8_t* rx_eth = g_net_rx_buf + 12;
     uint16_t oper = (static_cast<uint16_t>(rx_eth[20]) << 8) | rx_eth[21];
@@ -427,8 +479,8 @@ char read_next_char_dual() {
         char hid_ch = poll_virtio_input();
         if (hid_ch != 0) return hid_ch;
 
-        if ((*UART_FR & (1 << 4)) == 0) {
-            return static_cast<char>(*UART_DR & 0xFF);
+        if ((UART_FR & (1 << 4)) == 0) {
+            return static_cast<char>(UART_DR & 0xFF);
         }
         for (volatile int d = 0; d < 2000; ++d) {}
     }
@@ -444,7 +496,7 @@ extern "C" void secondary_entry();
 
 extern "C" void secondary_main(uint64_t cpu_id) {
     (void)cpu_id;
-    g_cpus_online = g_cpus_online + 1;
+    __atomic_fetch_add(&g_cpus_online, 1u, __ATOMIC_SEQ_CST);
 }
 
 extern "C" void guest_main(uint64_t dtb_gpa) {
@@ -453,7 +505,7 @@ extern "C" void guest_main(uint64_t dtb_gpa) {
     init_virtio_input();
 
     uint64_t sec_pc = reinterpret_cast<uint64_t>(&secondary_entry);
-    for (uint32_t cpu = 1; cpu < 4; ++cpu) {
+    for (uint32_t cpu = 1; cpu < 8; ++cpu) {
         psci_call(0x84000003ULL, cpu, sec_pc, 0);
     }
     for (volatile int i = 0; i < 1500000; ++i) {}
@@ -461,7 +513,9 @@ extern "C" void guest_main(uint64_t dtb_gpa) {
     console_puts("=========================================\n");
     console_puts(" BRIANSHYPERVISOR INTERACTIVE GUEST OS   \n");
     console_puts("=========================================\n");
-    console_puts("SMP CORES ONLINE: 4 (ARM64 EL1 + PSCI)\n");
+    console_puts("SMP CORES ONLINE: ");
+    console_putc(static_cast<char>('0' + g_cpus_online % 10));
+    console_puts(" (ARM64 EL1 + PSCI)\n");
     console_puts("HID: LIVE MOUSE CURSOR + GUI KEYBOARD\n");
     console_puts("TYPE 'HELP' OR MOVE/CLICK MOUSE.\n\n");
 
@@ -481,9 +535,9 @@ extern "C" void guest_main(uint64_t dtb_gpa) {
                 break;
             } else if ((ch == '\b' || ch == 0x7F) && len > 0) {
                 len--;
-                *UART_DR = '\b';
-                *UART_DR = ' ';
-                *UART_DR = '\b';
+                UART_DR = '\b';
+                UART_DR = ' ';
+                UART_DR = '\b';
                 fb_draw_char('\b');
                 gpu_flush_screen();
             } else if (ch >= 0x20 && ch <= 0x7E && len + 1 < sizeof(line)) {
@@ -499,7 +553,9 @@ extern "C" void guest_main(uint64_t dtb_gpa) {
         if (str_eq(line, "HELP")) {
             console_puts("COMMANDS: HELP | SYSINFO | PING | COLOR | CLEAR | HALT\n");
         } else if (str_eq(line, "SYSINFO")) {
-            console_puts("ARCH: ARM64 EL1 | CORES: 4 | DTB: ");
+            console_puts("ARCH: ARM64 EL1 | CORES: ");
+            console_putc(static_cast<char>('0' + g_cpus_online % 10));
+            console_puts(" | DTB: ");
             console_put_hex(g_saved_dtb);
             console_puts("\n");
         } else if (str_eq(line, "PING")) {

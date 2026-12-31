@@ -3,4 +3,6 @@ build/
 *.dSYM/
 *.o
 *.a
-guests/
+guests/linux-arm64/
+examples/hello_guest/build/
+build-*/

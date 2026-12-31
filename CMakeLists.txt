@@ -1,27 +1,47 @@
 cmake_minimum_required(VERSION 3.20)
-project(BriansHypervisor VERSION 1.0.1 LANGUAGES CXX)
+project(BriansHypervisor VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Threads REQUIRED)
 
-set(SOURCES
-    src/main.cpp
-    src/core/memory.cpp
-    src/core/loader.cpp
-    src/core/smp.cpp
-    src/core/fdt.cpp
-    src/core/snapshot.cpp
-    src/core/gdb_stub.cpp
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# Everything except main() and the hypervisor backends, so the tests can link it
+# on machines without virtualization support.
+add_library(bhv_core STATIC
+    src/core/boot_x86.cpp
     src/core/config.cpp
+    src/core/fdt.cpp
+    src/core/gdb_stub.cpp
+    src/core/loader.cpp
+    src/core/memory.cpp
+    src/core/mmu.cpp
+    src/core/smp.cpp
+    src/core/snapshot.cpp
+    src/devices/console.cpp
     src/devices/pl011_uart.cpp
+    src/devices/uart16550.cpp
     src/devices/virtio_blk.cpp
     src/devices/virtio_gpu.cpp
-    src/devices/virtio_net.cpp
     src/devices/virtio_input.cpp
+    src/devices/virtio_mmio.cpp
+    src/devices/virtio_net.cpp
+)
+target_include_directories(bhv_core PUBLIC include)
+target_link_libraries(bhv_core PUBLIC Threads::Threads)
+target_compile_options(bhv_core PUBLIC -Wall -Wextra)
+
+set(SOURCES
+    src/main.cpp
+    src/core/vm.cpp
     src/backends/hvf_arm64.cpp
-    src/backends/kvm_backend.cpp
+    src/backends/kvm_common.cpp
+    src/backends/kvm_arm64.cpp
+    src/backends/kvm_x86.cpp
 )
 
 if(APPLE)
@@ -31,9 +51,10 @@ if(APPLE)
 endif()
 
 add_executable(bhv ${SOURCES})
+install(TARGETS bhv RUNTIME DESTINATION bin)
 
-target_include_directories(bhv PRIVATE include)
-target_link_libraries(bhv PRIVATE Threads::Threads)
+target_link_libraries(bhv PRIVATE bhv_core)
+target_compile_definitions(bhv PRIVATE BHV_VERSION="${PROJECT_VERSION}")
 
 if(APPLE)
     target_link_libraries(bhv PRIVATE
@@ -52,4 +73,11 @@ if(APPLE)
         COMMAND codesign --entitlements "${CMAKE_SOURCE_DIR}/entitlements.plist" --force -s - "${APP_BUNDLE}"
         COMMENT "Packaging and codesigning BriansHypervisor.app with Hypervisor.framework entitlements"
     )
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(bhv_tests tests/unit_tests.cpp)
+    target_link_libraries(bhv_tests PRIVATE bhv_core)
+    add_test(NAME unit COMMAND bhv_tests)
 endif()

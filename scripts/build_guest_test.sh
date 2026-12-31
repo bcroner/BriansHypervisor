@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 mkdir -p build
+if [ ! -f deps/BriansSoftwareNet/include/bs_net.h ]; then
+    git submodule update --init deps/BriansSoftwareNet
+fi
 CC_BIN="aarch64-elf-gcc"
 OBJCOPY_BIN="aarch64-elf-objcopy"
 if ! command -v "$CC_BIN" >/dev/null 2>&1; then
@@ -9,8 +13,9 @@ if ! command -v "$CC_BIN" >/dev/null 2>&1; then
     OBJCOPY_BIN="aarch64-linux-gnu-objcopy"
 fi
 
-"$CC_BIN" -ffreestanding -fno-builtin -nostdlib \
-    -Wl,--no-warn-rwx-segments \
+"$CC_BIN" -O2 -Wall -ffreestanding -fno-builtin -fno-stack-protector -mstrict-align -mno-outline-atomics \
+    -nostdlib -static -no-pie \
+    -Wl,--no-warn-rwx-segments -Wl,--build-id=none \
     -Ideps/BriansSoftwareNet/include \
     -T guests/bsnet_guest_test/linker.ld \
     guests/bsnet_guest_test/boot.S \

@@ -1,6 +1,9 @@
 #include "bhv/snapshot.hpp"
-#include <fstream>
+#include "bhv/serial.hpp"
+#include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 namespace bhv {
@@ -95,67 +98,94 @@ bool SnapshotManager::decompress_ram(const uint8_t* src, size_t src_len, uint8_t
                 out_pos += lit;
             }
         }
+        if (pos != end || out_pos != PAGE_SZ) return false;
     }
-    return true;
+    return pos == src_len;
 }
 
-void SnapshotManager::save(const std::string& path,
-                           const GuestMemory& mem,
-                           const GicV2& gic,
-                           const std::vector<RegState>& vcpu_regs) {
-    std::vector<uint8_t> comp_ram = compress_ram(mem.host_ptr(), mem.size());
-    GicSnapshot gic_snap = gic.save_state();
+namespace {
+constexpr uint64_t MAGIC = 0x50414E5348564842ULL;   // "BHVHSNAP"
+constexpr uint32_t VERSION = 2;
 
-    SnapshotHeader hdr{};
-    hdr.num_cpus = static_cast<uint32_t>(vcpu_regs.size());
+struct FileHeader {
+    uint64_t magic = MAGIC;
+    uint32_t version = VERSION;
+    uint32_t arch = 0;
+    uint32_t num_cpus = 0;
+    uint32_t reserved = 0;
+    uint64_t ram_base = 0;
+    uint64_t ram_size = 0;
+};
+}
+
+const std::vector<uint8_t>& Snapshot::section(const std::string& name) const {
+    auto it = sections.find(name);
+    if (it == sections.end())
+        throw std::runtime_error("[BHV Snapshot] Missing state for '" + name +
+                                 "' (was the snapshot taken with different options?)");
+    return it->second;
+}
+
+void SnapshotManager::save(const std::string& path, const GuestMemory& mem, const Snapshot& snap) {
+    FileHeader hdr;
+    hdr.arch = snap.arch;
+    hdr.num_cpus = snap.num_cpus;
     hdr.ram_base = mem.gpa_base();
     hdr.ram_size = mem.size();
-    hdr.compressed_ram_bytes = comp_ram.size();
 
-    std::ofstream out(path, std::ios::binary);
-    if (!out) {
-        throw std::runtime_error("[BHV Snapshot] Failed to open output file: " + path);
+    ByteWriter w;
+    w.put(hdr);
+    w.put<uint32_t>(static_cast<uint32_t>(snap.sections.size()));
+    for (const auto& [name, data] : snap.sections) {
+        w.blob(std::vector<uint8_t>(name.begin(), name.end()));
+        w.blob(data);
     }
+    w.blob(compress_ram(mem.host_ptr(), mem.size()));
+    std::vector<uint8_t> bytes = w.take();
 
-    out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-    out.write(reinterpret_cast<const char*>(vcpu_regs.data()), vcpu_regs.size() * sizeof(RegState));
-    out.write(reinterpret_cast<const char*>(&gic_snap.gicd_ctlr), sizeof(uint32_t));
-    out.write(reinterpret_cast<const char*>(gic_snap.irq_enabled), sizeof(gic_snap.irq_enabled));
-    out.write(reinterpret_cast<const char*>(gic_snap.gicc_ctlr.data()), hdr.num_cpus * sizeof(uint32_t));
-    out.write(reinterpret_cast<const char*>(gic_snap.gicc_pmr.data()), hdr.num_cpus * sizeof(uint32_t));
-    out.write(reinterpret_cast<const char*>(comp_ram.data()), comp_ram.size());
+    // Write next to the target and rename, so a failure never clobbers a good snapshot.
+    std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        out.flush();
+        if (!out) {
+            std::remove(tmp.c_str());
+            throw std::runtime_error("[BHV Snapshot] Failed to write " + path);
+        }
+    }
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+        std::remove(tmp.c_str());
+        throw std::runtime_error("[BHV Snapshot] Failed to write " + path);
+    }
 }
 
-bool SnapshotManager::load(const std::string& path,
-                           GuestMemory& mem,
-                           GicV2& gic,
-                           std::vector<RegState>& out_vcpu_regs) {
+Snapshot SnapshotManager::load(const std::string& path, GuestMemory& mem) {
     std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
+    if (!in) throw std::runtime_error("[BHV Snapshot] Cannot open " + path);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
-    SnapshotHeader hdr{};
-    if (!in.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) return false;
-    if (hdr.magic != 0x50414E5348564842ULL || hdr.version != 1) return false;
-    if (hdr.ram_size != mem.size()) {
-        throw std::runtime_error("[BHV Snapshot] Snapshot RAM size does not match --ram configuration");
+    ByteReader r(bytes);
+    FileHeader hdr = r.get<FileHeader>();
+    if (hdr.magic != MAGIC) throw std::runtime_error("[BHV Snapshot] Not a BriansHypervisor snapshot: " + path);
+    if (hdr.version != VERSION)
+        throw std::runtime_error("[BHV Snapshot] Unsupported snapshot version " + std::to_string(hdr.version));
+    if (hdr.ram_size != mem.size() || hdr.ram_base != mem.gpa_base())
+        throw std::runtime_error("[BHV Snapshot] Snapshot was taken with --ram " +
+                                 std::to_string(hdr.ram_size >> 20));
+
+    Snapshot snap;
+    snap.arch = hdr.arch;
+    snap.num_cpus = hdr.num_cpus;
+    uint32_t count = r.get<uint32_t>();
+    for (uint32_t i = 0; i < count; ++i) {
+        auto name = r.blob();
+        snap.sections[std::string(name.begin(), name.end())] = r.blob();
     }
-
-    out_vcpu_regs.resize(hdr.num_cpus);
-    in.read(reinterpret_cast<char*>(out_vcpu_regs.data()), hdr.num_cpus * sizeof(RegState));
-
-    GicSnapshot gic_snap{};
-    gic_snap.gicc_ctlr.resize(hdr.num_cpus);
-    gic_snap.gicc_pmr.resize(hdr.num_cpus);
-    in.read(reinterpret_cast<char*>(&gic_snap.gicd_ctlr), sizeof(uint32_t));
-    in.read(reinterpret_cast<char*>(gic_snap.irq_enabled), sizeof(gic_snap.irq_enabled));
-    in.read(reinterpret_cast<char*>(gic_snap.gicc_ctlr.data()), hdr.num_cpus * sizeof(uint32_t));
-    in.read(reinterpret_cast<char*>(gic_snap.gicc_pmr.data()), hdr.num_cpus * sizeof(uint32_t));
-    gic.load_state(gic_snap);
-
-    std::vector<uint8_t> comp_ram(hdr.compressed_ram_bytes);
-    if (!in.read(reinterpret_cast<char*>(comp_ram.data()), hdr.compressed_ram_bytes)) return false;
-
-    return decompress_ram(comp_ram.data(), comp_ram.size(), mem.host_ptr(), mem.size());
+    auto packed = r.blob();
+    if (!decompress_ram(packed.data(), packed.size(), mem.host_ptr(), mem.size()))
+        throw std::runtime_error("[BHV Snapshot] Corrupt RAM image in " + path);
+    return snap;
 }
 
 }

@@ -52,4 +52,4 @@ echo "=== Booting ARM64 Linux inside BriansHypervisor (4 SMP CPUs, 1024 MB RAM) 
     --kernel "${GUEST_DIR}/Image" \
     --initrd "${GUEST_DIR}/initramfs-virt" \
     --cmdline "console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/bin/sh" \
-    --net
+    --net "$@"

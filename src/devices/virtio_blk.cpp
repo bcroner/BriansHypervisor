@@ -1,130 +1,133 @@
 #include "bhv/devices.hpp"
+#include <cerrno>
 #include <cstring>
+#include <fcntl.h>
 #include <stdexcept>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace bhv {
 
 namespace {
-struct VirtqDesc {
-    uint64_t addr;
-    uint32_t len;
-    uint16_t flags;
-    uint16_t next;
-};
+constexpr uint32_t SECTOR = 512;
+constexpr uint32_t QUEUE_MAX = 128;
+constexpr uint64_t F_SEG_MAX = 1u << 2, F_RO = 1u << 5, F_BLK_SIZE = 1u << 6, F_FLUSH = 1u << 9;
+constexpr uint32_t T_IN = 0, T_OUT = 1, T_FLUSH = 4, T_GET_ID = 8;
+constexpr uint8_t S_OK = 0, S_IOERR = 1, S_UNSUPP = 2;
 
-struct VirtioBlkReqHeader {
+struct ReqHeader {
     uint32_t type;
     uint32_t reserved;
     uint64_t sector;
 };
-} // namespace
 
-VirtioBlk::VirtioBlk(const std::string& image_path, GuestMemory& mem) : mem_(mem) {
-    disk_.open(image_path, std::ios::in | std::ios::out | std::ios::binary | std::ios::ate);
-    if (!disk_) {
-        throw std::runtime_error("[BHV VirtIO-blk] Failed to open disk image: " + image_path);
+bool full_io(int fd, uint8_t* p, size_t len, off_t off, bool write) {
+    while (len > 0) {
+        ssize_t n = write ? ::pwrite(fd, p, len, off) : ::pread(fd, p, len, off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        p += n;
+        off += n;
+        len -= static_cast<size_t>(n);
     }
-    uint64_t bytes = static_cast<uint64_t>(disk_.tellg());
-    capacity_sectors_ = bytes / 512;
-    disk_.seekg(0, std::ios::beg);
+    return true;
 }
+}
+
+VirtioBlk::Image VirtioBlk::open_image(const std::string& path) {
+    bool ro = false;
+    int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0 && (errno == EACCES || errno == EROFS || errno == EPERM)) {
+        fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        ro = true;
+    }
+    if (fd < 0)
+        throw std::runtime_error("[BHV VirtIO-blk] Failed to open disk image " + path + ": " + std::strerror(errno));
+    off_t end = ::lseek(fd, 0, SEEK_END);
+    if (end < 0) {
+        ::close(fd);
+        throw std::runtime_error("[BHV VirtIO-blk] Cannot determine size of " + path);
+    }
+    return {fd, ro, static_cast<uint64_t>(end)};
+}
+
+VirtioBlk::VirtioBlk(const std::string& image_path, GuestMemory& mem, IrqLine irq)
+    : VirtioBlk(open_image(image_path), mem, std::move(irq)) {}
+
+VirtioBlk::VirtioBlk(Image img, GuestMemory& mem, IrqLine irq)
+    : VirtioDevice(mem, 2, 1, QUEUE_MAX, F_SEG_MAX | F_BLK_SIZE | F_FLUSH | (img.read_only ? F_RO : 0),
+                   std::move(irq)),
+      fd_(img.fd), read_only_(img.read_only), sectors_(img.bytes / SECTOR) {}
 
 VirtioBlk::~VirtioBlk() {
-    if (disk_.is_open()) disk_.close();
+    ::close(fd_);
 }
 
-uint64_t VirtioBlk::read(uint64_t offset) {
-    switch (offset) {
-        case 0x000: return 0x74726976; // Magic "virt"
-        case 0x004: return 2;          // VirtIO MMIO v2
-        case 0x008: return 2;          // Device ID 2 = Block device
-        case 0x00C: return 0x42485600; // Vendor ID ("BHV\0")
-        case 0x010: return 0;          // Device features
-        case 0x034: return 128;        // QueueNumMax
-        case 0x044: return queue_ready_;
-        case 0x060: return interrupt_status_;
-        case 0x070: return status_;
-        case 0x100: return capacity_sectors_ & 0xFFFFFFFFULL;
-        case 0x104: return (capacity_sectors_ >> 32) & 0xFFFFFFFFULL;
-        default: return 0;
-    }
+uint8_t VirtioBlk::config_read(uint32_t offset) {
+    uint8_t cfg[24] = {0};
+    uint32_t seg_max = QUEUE_MAX - 2, blk_size = SECTOR;
+    std::memcpy(cfg + 0, &sectors_, 8);
+    std::memcpy(cfg + 12, &seg_max, 4);
+    std::memcpy(cfg + 20, &blk_size, 4);
+    return offset < sizeof(cfg) ? cfg[offset] : 0;
 }
 
-void VirtioBlk::write(uint64_t offset, uint64_t value) {
-    switch (offset) {
-        case 0x020: driver_features_ = static_cast<uint32_t>(value); break;
-        case 0x030: queue_sel_ = static_cast<uint32_t>(value); break;
-        case 0x038: queue_num_ = static_cast<uint32_t>(value); break;
-        case 0x044: queue_ready_ = static_cast<uint32_t>(value); break;
-        case 0x050: process_queue(); break; // QueueNotify
-        case 0x064: interrupt_status_ &= ~static_cast<uint32_t>(value); break;
-        case 0x070:
-            status_ = static_cast<uint32_t>(value);
-            if (status_ == 0) { last_avail_idx_ = 0; queue_ready_ = 0; }
-            break;
-        case 0x080: desc_addr_ = (desc_addr_ & 0xFFFFFFFF00000000ULL) | (value & 0xFFFFFFFFULL); break;
-        case 0x084: desc_addr_ = (desc_addr_ & 0x00000000FFFFFFFFULL) | (value << 32); break;
-        case 0x090: avail_addr_ = (avail_addr_ & 0xFFFFFFFF00000000ULL) | (value & 0xFFFFFFFFULL); break;
-        case 0x094: avail_addr_ = (avail_addr_ & 0x00000000FFFFFFFFULL) | (value << 32); break;
-        case 0x0A0: used_addr_ = (used_addr_ & 0xFFFFFFFF00000000ULL) | (value & 0xFFFFFFFFULL); break;
-        case 0x0A4: used_addr_ = (used_addr_ & 0x00000000FFFFFFFFULL) | (value << 32); break;
-        default: break;
+uint8_t VirtioBlk::transfer(const VirtqChain& c, uint32_t type, uint64_t sector, uint32_t& written) {
+    bool write = type == T_OUT;
+    size_t skip = write ? sizeof(ReqHeader) : 0;
+    // Reads: the last writable byte is the status byte, not data.
+    size_t len = write ? c.out_len() - skip : c.in_len() - 1;
+    if (len % SECTOR || sector > sectors_ || len / SECTOR > sectors_ - sector) return S_IOERR;
+    if (write && read_only_) return S_IOERR;
+
+    off_t off = static_cast<off_t>(sector * SECTOR);
+    for (const auto& b : write ? c.out : c.in) {
+        if (skip >= b.len) { skip -= b.len; continue; }
+        size_t n = std::min<size_t>(b.len - skip, len);
+        if (!full_io(fd_, b.data + skip, n, off, write)) return S_IOERR;
+        off += static_cast<off_t>(n);
+        len -= n;
+        skip = 0;
     }
+    if (!write) written += static_cast<uint32_t>(c.in_len() - 1);
+    return S_OK;
 }
 
-void VirtioBlk::process_queue() {
-    if (!queue_ready_ || desc_addr_ < mem_.gpa_base() || avail_addr_ < mem_.gpa_base() || used_addr_ < mem_.gpa_base()) {
-        return;
-    }
-
-    uint8_t* ram = mem_.host_ptr();
-    uint64_t base = mem_.gpa_base();
-
-    uint16_t avail_idx = 0;
-    std::memcpy(&avail_idx, ram + (avail_addr_ - base) + 2, sizeof(uint16_t));
-
-    while (last_avail_idx_ != avail_idx) {
-        uint16_t ring_slot = last_avail_idx_ % queue_num_;
-        uint16_t head_desc = 0;
-        std::memcpy(&head_desc, ram + (avail_addr_ - base) + 4 + ring_slot * 2, sizeof(uint16_t));
-
-        VirtqDesc d0{}, d1{}, d2{};
-        std::memcpy(&d0, ram + (desc_addr_ - base) + head_desc * sizeof(VirtqDesc), sizeof(VirtqDesc));
-        std::memcpy(&d1, ram + (desc_addr_ - base) + d0.next * sizeof(VirtqDesc), sizeof(VirtqDesc));
-        std::memcpy(&d2, ram + (desc_addr_ - base) + d1.next * sizeof(VirtqDesc), sizeof(VirtqDesc));
-
-        VirtioBlkReqHeader req{};
-        std::memcpy(&req, ram + (d0.addr - base), sizeof(req));
-
-        uint8_t status_byte = 0; // VIRTIO_BLK_S_OK
-        uint32_t total_written = 1;
-
-        if (req.type == 0) { // VIRTIO_BLK_T_IN (Read from disk to guest RAM)
-            disk_.seekg(req.sector * 512, std::ios::beg);
-            disk_.read(reinterpret_cast<char*>(ram + (d1.addr - base)), d1.len);
-            total_written += d1.len;
-        } else if (req.type == 1) { // VIRTIO_BLK_T_OUT (Write from guest RAM to disk)
-            disk_.seekp(req.sector * 512, std::ios::beg);
-            disk_.write(reinterpret_cast<const char*>(ram + (d1.addr - base)), d1.len);
-            disk_.flush();
-        } else {
-            status_byte = 2; // UNSUPP
+void VirtioBlk::on_notify(uint32_t queue) {
+    VirtqChain c;
+    bool any = false;
+    while (pop(queue, c)) {
+        any = true;
+        ReqHeader req{};
+        size_t in_len = c.in_len();
+        if (in_len == 0) {   // nowhere to report a status
+            push(queue, c, 0);
+            continue;
         }
-
-        ram[d2.addr - base] = status_byte;
-
-        uint16_t used_idx = 0;
-        std::memcpy(&used_idx, ram + (used_addr_ - base) + 2, sizeof(uint16_t));
-        uint16_t used_slot = used_idx % queue_num_;
-        uint32_t elem_id = head_desc;
-        std::memcpy(ram + (used_addr_ - base) + 4 + used_slot * 8, &elem_id, sizeof(uint32_t));
-        std::memcpy(ram + (used_addr_ - base) + 4 + used_slot * 8 + 4, &total_written, sizeof(uint32_t));
-        used_idx++;
-        std::memcpy(ram + (used_addr_ - base) + 2, &used_idx, sizeof(uint16_t));
-
-        last_avail_idx_++;
+        uint32_t written = 1;
+        uint8_t status = S_IOERR;
+        if (c.copy_out(0, &req, sizeof(req)) == sizeof(req)) {
+            switch (req.type) {
+                case T_IN:
+                case T_OUT:
+                    status = transfer(c, req.type, req.sector, written);
+                    break;
+                case T_FLUSH:
+                    status = ::fsync(fd_) == 0 ? S_OK : S_IOERR;
+                    break;
+                case T_GET_ID: {
+                    char id[20] = "BHV-DISK-0";
+                    written += static_cast<uint32_t>(c.copy_in(0, id, std::min(sizeof(id), in_len - 1)));
+                    status = S_OK;
+                    break;
+                }
+                default: status = S_UNSUPP; break;
+            }
+        }
+        c.copy_in(in_len - 1, &status, 1);
+        push(queue, c, written);
     }
-    interrupt_status_ |= 1;
+    if (any) raise_queue_irq(queue);
 }
 
-} // namespace bhv
+}

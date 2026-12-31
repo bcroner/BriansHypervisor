@@ -7,23 +7,71 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ macos-latest, ubuntu-latest ]
+        os: [ macos-latest, ubuntu-latest, ubuntu-24.04-arm ]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        run: cmake --build build -j
-      - name: Codesign on macOS
-        if: runner.os == 'macOS'
-        run: codesign --entitlements entitlements.plist --force -s - ./build/bhv
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-Werror
+          cmake --build build -j 4
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Command line
+        run: ./build/bhv --version
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests and device fuzzing under ASan and UBSan
+        env:
+          BHV_FUZZ: 200000
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
+          cmake --build build -j 4
+          ./build/bhv_tests
+
+  # GitHub's x86 runners expose /dev/kvm, so this boots a real Linux guest.
+  kvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install a guest kernel, busybox and gdb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox-static gdb linux-image-virtual
+          sudo chmod 666 /dev/kvm
+          sudo chmod 644 /boot/vmlinuz-*-generic
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 4
+      - name: Boot Linux, snapshot it, debug it
+        run: tests/kvm_smoke.sh build/bhv "$(ls /boot/vmlinuz-*-generic | tail -n 1)" /usr/bin/busybox
+
+  type1:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross toolchains and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-aarch64-linux-gnu g++-riscv64-linux-gnu qemu-system-arm qemu-system-misc
+      - name: Boot both bare-metal hypervisors
+        run: tests/type1.sh
+      - name: Build the sample guest
+        run: examples/hello_guest/build.sh
 
   guest-virtio-smoke:
     runs-on: ubuntu-latest
@@ -38,5 +86,8 @@ jobs:
       - name: Build & Run BriansSoftwareNet Guest Test
         run: |
           ./scripts/build_guest_test.sh
-          timeout 8s qemu-system-aarch64 -M virt -cpu cortex-a53 -m 128M -nographic             -device virtio-keyboard-device             -netdev user,id=net0 -device virtio-net-device,netdev=net0             -kernel build/bsnet_guest_test.elf | tee guest.log || true
+          timeout 60s qemu-system-aarch64 -M virt -cpu cortex-a53 -m 128M -nographic \
+            -device virtio-keyboard-device \
+            -netdev user,id=net0 -device virtio-net-device,netdev=net0 \
+            -kernel build/bsnet_guest_test.elf | tee guest.log || true
           grep -q "Guest Test] PASS" guest.log

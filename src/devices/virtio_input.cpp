@@ -4,150 +4,112 @@
 namespace bhv {
 
 namespace {
-struct VirtqDesc {
-    uint64_t addr;
-    uint32_t len;
-    uint16_t flags;
-    uint16_t next;
-};
-
-constexpr uint16_t EV_SYN = 0x00;
-constexpr uint16_t EV_KEY = 0x01;
-constexpr uint16_t EV_ABS = 0x03;
-constexpr uint16_t SYN_REPORT = 0x00;
-constexpr uint16_t ABS_X = 0x00;
-constexpr uint16_t ABS_Y = 0x01;
+constexpr uint16_t EV_SYN = 0x00, EV_KEY = 0x01, EV_ABS = 0x03;
+constexpr uint8_t CFG_ID_NAME = 0x01, CFG_ID_SERIAL = 0x02, CFG_ID_DEVIDS = 0x03;
+constexpr uint8_t CFG_EV_BITS = 0x11, CFG_ABS_INFO = 0x12;
+constexpr size_t MAX_BACKLOG = 4096;
 }
 
-VirtioInput::VirtioInput(GuestMemory& mem) : mem_(mem) {}
+VirtioInput::VirtioInput(GuestMemory& mem, IrqLine irq)
+    : VirtioDevice(mem, 18, 2, 64, 0, std::move(irq)) {}
 
-void VirtioInput::push_key(uint16_t linux_keycode, bool pressed, uint8_t ascii) {
-    std::lock_guard<std::mutex> lock(ev_mtx_);
-    uint32_t val = (pressed ? 1U : 0U) | (static_cast<uint32_t>(ascii) << 16);
-    pending_events_.push_back({EV_KEY, linux_keycode, val});
-    pending_events_.push_back({EV_SYN, SYN_REPORT, 0});
-    flush_events_to_guest();
+void VirtioInput::push_events(std::initializer_list<VirtioInputEvent> events) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    // Without a listening driver, or with one that is far behind, drop whole reports.
+    if (!queue_ready(0) || pending_.size() > MAX_BACKLOG) return;
+    pending_.insert(pending_.end(), events);
+    flush_events();
 }
 
-void VirtioInput::push_pointer(uint32_t abs_x, uint32_t abs_y, uint16_t btn_code, int32_t btn_val) {
-    std::lock_guard<std::mutex> lock(ev_mtx_);
-    pending_events_.push_back({EV_ABS, ABS_X, abs_x});
-    pending_events_.push_back({EV_ABS, ABS_Y, abs_y});
-    if (btn_code != 0) {
-        pending_events_.push_back({EV_KEY, btn_code, static_cast<uint32_t>(btn_val)});
-    }
-    pending_events_.push_back({EV_SYN, SYN_REPORT, 0});
-    flush_events_to_guest();
+void VirtioInput::push_key(uint16_t code, bool pressed) {
+    push_events({{EV_KEY, code, pressed ? 1u : 0u}, {EV_SYN, 0, 0}});
 }
 
-uint64_t VirtioInput::read(uint64_t offset) {
-    switch (offset) {
-        case 0x000: return 0x74726976;
-        case 0x004: return 2;
-        case 0x008: return 18; // VirtIO Device ID 18 = Input
-        case 0x00C: return 0x42485600;
-        case 0x010: return 0;
-        case 0x034: return 64;
-        case 0x044: return (queue_sel_ < 2) ? queue_ready_[queue_sel_] : 0;
-        case 0x060: return interrupt_status_;
-        case 0x070: return status_;
-        case 0x100: return cfg_select_ | (static_cast<uint32_t>(cfg_subsel_) << 8);
-        case 0x108: {
-            if (cfg_select_ == 0x01) { // VIRTIO_INPUT_CFG_ID_NAME
-                const char name[] = "BHV HID";
-                uint32_t v = 0;
-                std::memcpy(&v, name, 4);
-                return v;
-            }
-            if (cfg_select_ == 0x11 && (cfg_subsel_ == EV_KEY || cfg_subsel_ == EV_ABS)) {
-                return 0xFFFFFFFFU;
-            }
-            return 0;
+void VirtioInput::push_pointer(uint32_t x, uint32_t y, uint16_t btn, bool down) {
+    if (btn)
+        push_events({{EV_ABS, 0, x}, {EV_ABS, 1, y}, {EV_KEY, btn, down ? 1u : 0u}, {EV_SYN, 0, 0}});
+    else
+        push_events({{EV_ABS, 0, x}, {EV_ABS, 1, y}, {EV_SYN, 0, 0}});
+}
+
+void VirtioInput::flush_events() {
+    VirtqChain c;
+    bool any = false;
+    while (!pending_.empty() && pop(0, c)) {
+        uint32_t written = 0;
+        if (c.in_len() >= sizeof(VirtioInputEvent)) {
+            written = static_cast<uint32_t>(c.copy_in(0, &pending_.front(), sizeof(VirtioInputEvent)));
+            pending_.pop_front();
         }
-        default: return 0;
+        push(0, c, written);
+        any = true;
     }
+    if (any) raise_queue_irq(0);
 }
 
-void VirtioInput::write(uint64_t offset, uint64_t value) {
-    uint32_t q = (queue_sel_ < 2) ? queue_sel_ : 0;
-    switch (offset) {
-        case 0x020: driver_features_ = static_cast<uint32_t>(value); break;
-        case 0x030: queue_sel_ = static_cast<uint32_t>(value); break;
-        case 0x038: queue_num_ = static_cast<uint32_t>(value); break;
-        case 0x044:
-            queue_ready_[q] = static_cast<uint32_t>(value);
-            if (q == 0 && queue_ready_[0]) {
-                std::lock_guard<std::mutex> lock(ev_mtx_);
-                flush_events_to_guest();
+void VirtioInput::on_notify(uint32_t queue) {
+    if (queue == 0) {
+        flush_events();
+        return;
+    }
+    VirtqChain c;   // status queue (LEDs): acknowledge and ignore
+    bool any = false;
+    while (pop(queue, c)) {
+        push(queue, c, 0);
+        any = true;
+    }
+    if (any) raise_queue_irq(queue);
+}
+
+void VirtioInput::on_reset() {
+    pending_.clear();
+    cfg_select_ = cfg_subsel_ = 0;
+}
+
+std::vector<uint8_t> VirtioInput::config_payload() const {
+    std::vector<uint8_t> v;
+    auto str = [&](const char* s) { v.assign(s, s + std::strlen(s)); };
+    auto bit = [&](uint32_t n) {
+        if (v.size() <= n / 8) v.resize(n / 8 + 1);
+        v[n / 8] |= 1u << (n % 8);
+    };
+    switch (cfg_select_) {
+        case CFG_ID_NAME: str("BriansHypervisor Keyboard and Tablet"); break;
+        case CFG_ID_SERIAL: str("bhv0"); break;
+        case CFG_ID_DEVIDS: v = {0x06, 0, 0x56, 0x48, 0x01, 0, 0x01, 0}; break;   // BUS_VIRTUAL
+        case CFG_EV_BITS:
+            if (cfg_subsel_ == EV_KEY) {
+                for (uint32_t k = 1; k < 128; ++k) bit(k);
+                for (uint32_t b = 0x110; b <= 0x112; ++b) bit(b);   // left, right, middle
+            } else if (cfg_subsel_ == EV_ABS) {
+                bit(0);
+                bit(1);
             }
             break;
-        case 0x050:
-            if (value == 0) {
-                std::lock_guard<std::mutex> lock(ev_mtx_);
-                flush_events_to_guest();
+        case CFG_ABS_INFO:
+            if (cfg_subsel_ <= 1) {
+                uint32_t info[5] = {0, ABS_MAX_VALUE, 0, 0, 0};
+                v.resize(sizeof(info));
+                std::memcpy(v.data(), info, sizeof(info));
             }
-            break;
-        case 0x064: interrupt_status_ &= ~static_cast<uint32_t>(value); break;
-        case 0x070:
-            status_ = static_cast<uint32_t>(value);
-            if (status_ == 0) {
-                last_avail_idx_[0] = last_avail_idx_[1] = 0;
-                queue_ready_[0] = queue_ready_[1] = 0;
-            }
-            break;
-        case 0x080: desc_addr_[q] = (desc_addr_[q] & 0xFFFFFFFF00000000ULL) | (value & 0xFFFFFFFFULL); break;
-        case 0x084: desc_addr_[q] = (desc_addr_[q] & 0x00000000FFFFFFFFULL) | (value << 32); break;
-        case 0x090: avail_addr_[q] = (avail_addr_[q] & 0xFFFFFFFF00000000ULL) | (value & 0xFFFFFFFFULL); break;
-        case 0x094: avail_addr_[q] = (avail_addr_[q] & 0x00000000FFFFFFFFULL) | (value << 32); break;
-        case 0x0A0: used_addr_[q] = (used_addr_[q] & 0xFFFFFFFF00000000ULL) | (value & 0xFFFFFFFFULL); break;
-        case 0x0A4: used_addr_[q] = (used_addr_[q] & 0x00000000FFFFFFFFULL) | (value << 32); break;
-        case 0x100:
-            cfg_select_ = static_cast<uint8_t>(value & 0xFF);
-            cfg_subsel_ = static_cast<uint8_t>((value >> 8) & 0xFF);
             break;
         default: break;
     }
+    return v;
 }
 
-void VirtioInput::flush_events_to_guest() {
-    if (!queue_ready_[0] || desc_addr_[0] < mem_.gpa_base() || pending_events_.empty()) return;
+uint8_t VirtioInput::config_read(uint32_t offset) {
+    if (offset == 0) return cfg_select_;
+    if (offset == 1) return cfg_subsel_;
+    auto v = config_payload();
+    if (offset == 2) return static_cast<uint8_t>(v.size());
+    if (offset >= 8 && offset - 8 < v.size()) return v[offset - 8];
+    return 0;
+}
 
-    uint8_t* ram = mem_.host_ptr();
-    uint64_t base = mem_.gpa_base();
-
-    uint16_t avail_idx = 0;
-    std::memcpy(&avail_idx, ram + (avail_addr_[0] - base) + 2, sizeof(uint16_t));
-
-    bool injected = false;
-    while (!pending_events_.empty() && last_avail_idx_[0] != avail_idx) {
-        uint16_t slot = last_avail_idx_[0] % queue_num_;
-        uint16_t head = 0;
-        std::memcpy(&head, ram + (avail_addr_[0] - base) + 4 + slot * 2, sizeof(uint16_t));
-
-        VirtqDesc d{};
-        std::memcpy(&d, ram + (desc_addr_[0] - base) + head * sizeof(VirtqDesc), sizeof(VirtqDesc));
-
-        if (d.addr >= base && d.len >= sizeof(VirtioInputEvent)) {
-            VirtioInputEvent ev = pending_events_.front();
-            pending_events_.pop_front();
-            std::memcpy(ram + (d.addr - base), &ev, sizeof(VirtioInputEvent));
-
-            uint16_t used_idx = 0;
-            std::memcpy(&used_idx, ram + (used_addr_[0] - base) + 2, sizeof(uint16_t));
-            uint16_t used_slot = used_idx % queue_num_;
-            uint32_t elem_id = head;
-            uint32_t written = sizeof(VirtioInputEvent);
-            std::memcpy(ram + (used_addr_[0] - base) + 4 + used_slot * 8, &elem_id, 4);
-            std::memcpy(ram + (used_addr_[0] - base) + 4 + used_slot * 8 + 4, &written, 4);
-            used_idx++;
-            std::memcpy(ram + (used_addr_[0] - base) + 2, &used_idx, 2);
-            injected = true;
-        }
-        last_avail_idx_[0]++;
-    }
-    if (injected) {
-        interrupt_status_ |= 1;
-    }
+void VirtioInput::config_write(uint32_t offset, uint8_t value) {
+    if (offset == 0) cfg_select_ = value;
+    else if (offset == 1) cfg_subsel_ = value;
 }
 
 }

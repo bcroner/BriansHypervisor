@@ -1,54 +1,42 @@
 #!/usr/bin/env bash
+# Builds both Type-1 hypervisors. Uses a GCC cross toolchain when there is one,
+# otherwise clang + lld. Fails if a target cannot be linked.
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT_DIR="${ROOT_DIR}/build/baremetal"
-mkdir -p "${OUT_DIR}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT="${ROOT}/build/baremetal"
+mkdir -p "${OUT}"
 
-echo "=== Building BriansHypervisor Bare-Metal Type-1 Targets ==="
+COMMON=(-std=c++20 -ffreestanding -fno-exceptions -fno-rtti -fno-pic -fno-stack-protector
+        -fno-asynchronous-unwind-tables -O2 -Wall -Wextra)
 
-# 1. ARM64 EL2 Type-1 Hypervisor
-if command -v aarch64-elf-g++ >/dev/null 2>&1; then
-    aarch64-elf-g++ -ffreestanding -fno-exceptions -fno-rtti -O2 -Wall \
-        -T "${ROOT_DIR}/baremetal/arm64_el2/linker.ld" -nostdlib \
-        "${ROOT_DIR}/baremetal/arm64_el2/el2_boot.S" \
-        "${ROOT_DIR}/baremetal/arm64_el2/el2_main.cpp" \
-        -o "${OUT_DIR}/bhv_arm64_el2.elf"
-    aarch64-elf-objcopy -O binary "${OUT_DIR}/bhv_arm64_el2.elf" "${OUT_DIR}/bhv_arm64_el2.bin"
-    echo "[OK] Built ARM64 EL2 Type-1 Hypervisor -> ${OUT_DIR}/bhv_arm64_el2.bin"
-elif command -v clang++ >/dev/null 2>&1; then
-    clang++ --target=aarch64-none-elf -ffreestanding -fno-exceptions -fno-rtti -O2 \
-        -c "${ROOT_DIR}/baremetal/arm64_el2/el2_boot.S" -o "${OUT_DIR}/el2_boot.o"
-    clang++ --target=aarch64-none-elf -ffreestanding -fno-exceptions -fno-rtti -O2 \
-        -c "${ROOT_DIR}/baremetal/arm64_el2/el2_main.cpp" -o "${OUT_DIR}/el2_main.o"
-    if command -v ld.lld >/dev/null 2>&1; then
-        ld.lld -T "${ROOT_DIR}/baremetal/arm64_el2/linker.ld" \
-            "${OUT_DIR}/el2_boot.o" "${OUT_DIR}/el2_main.o" -o "${OUT_DIR}/bhv_arm64_el2.elf"
-        echo "[OK] Built ARM64 EL2 ELF -> ${OUT_DIR}/bhv_arm64_el2.elf"
+find_tool() { for t in "$@"; do command -v "$t" && return 0; done; return 1; }
+
+# build <name> <source dir> <boot.S> <main.cpp> <clang target> <gcc candidates> -- <arch flags>
+build() {
+    local name="$1" dir="${ROOT}/baremetal/$2" boot="$3" main="$4" target="$5" gccs="$6"; shift 7
+    local arch=("$@") cxx objcopy elf="${OUT}/${name}.elf"
+    if cxx="$(find_tool ${gccs})"; then
+        objcopy="${cxx%g++}objcopy"
+        "${cxx}" "${COMMON[@]}" "${arch[@]}" -nostdlib -static -no-pie -T "${dir}/linker.ld" \
+            -Wl,--build-id=none -Wl,-z,max-page-size=4096 -Wl,--no-warn-rwx-segments \
+            "${dir}/${boot}" "${dir}/${main}" -o "${elf}"
+    elif cxx="$(find_tool clang++)" && command -v ld.lld >/dev/null && objcopy="$(find_tool llvm-objcopy)"; then
+        "${cxx}" --target="${target}" "${COMMON[@]}" "${arch[@]}" -c "${dir}/${boot}" -o "${OUT}/${name}_boot.o" -Wno-unused-command-line-argument
+        "${cxx}" --target="${target}" "${COMMON[@]}" "${arch[@]}" -c "${dir}/${main}" -o "${OUT}/${name}_main.o"
+        ld.lld -static -T "${dir}/linker.ld" "${OUT}/${name}_boot.o" "${OUT}/${name}_main.o" -o "${elf}"
     else
-        echo "[OK] Compiled ARM64 EL2 objects -> ${OUT_DIR}/el2_boot.o, ${OUT_DIR}/el2_main.o (install lld or aarch64-elf-gcc to link)"
+        echo "[!] ${name}: install ${gccs%% *} (or clang, lld and llvm-objcopy)" >&2
+        return 1
     fi
-fi
+    "${objcopy}" -O binary "${elf}" "${OUT}/${name}.bin"
+    echo "[OK] ${OUT}/${name}.bin"
+}
 
-# 2. RISC-V64 HS-Mode Type-1 Hypervisor
-if command -v riscv64-unknown-elf-g++ >/dev/null 2>&1; then
-    riscv64-unknown-elf-g++ -march=rv64imafdc_h -mabi=lp64d -ffreestanding -fno-exceptions -fno-rtti -O2 \
-        -T "${ROOT_DIR}/baremetal/riscv64_hs/linker.ld" -nostdlib \
-        "${ROOT_DIR}/baremetal/riscv64_hs/hs_boot.S" \
-        "${ROOT_DIR}/baremetal/riscv64_hs/hs_main.cpp" \
-        -o "${OUT_DIR}/bhv_riscv64_hs.elf"
-    riscv64-unknown-elf-objcopy -O binary "${OUT_DIR}/bhv_riscv64_hs.elf" "${OUT_DIR}/bhv_riscv64_hs.bin"
-    echo "[OK] Built RISC-V64 HS-Mode Type-1 Hypervisor -> ${OUT_DIR}/bhv_riscv64_hs.bin"
-elif command -v clang++ >/dev/null 2>&1; then
-    clang++ --target=riscv64-none-elf -march=rv64imafdc_zicsr_zifencei -ffreestanding -fno-exceptions -fno-rtti -O2 \
-        -c "${ROOT_DIR}/baremetal/riscv64_hs/hs_boot.S" -o "${OUT_DIR}/hs_boot.o"
-    clang++ --target=riscv64-none-elf -march=rv64imafdc_zicsr_zifencei -ffreestanding -fno-exceptions -fno-rtti -O2 \
-        -c "${ROOT_DIR}/baremetal/riscv64_hs/hs_main.cpp" -o "${OUT_DIR}/hs_main.o"
-    if command -v ld.lld >/dev/null 2>&1; then
-        ld.lld -T "${ROOT_DIR}/baremetal/riscv64_hs/linker.ld" \
-            "${OUT_DIR}/hs_boot.o" "${OUT_DIR}/hs_main.o" -o "${OUT_DIR}/bhv_riscv64_hs.elf"
-        echo "[OK] Built RISC-V64 HS-Mode ELF -> ${OUT_DIR}/bhv_riscv64_hs.elf"
-    else
-        echo "[OK] Compiled RISC-V64 HS-Mode objects -> ${OUT_DIR}/hs_boot.o, ${OUT_DIR}/hs_main.o"
-    fi
-fi
+echo "=== Building BriansHypervisor Type-1 targets ==="
+build bhv_arm64_el2 arm64_el2 el2_boot.S el2_main.cpp aarch64-none-elf \
+    "aarch64-elf-g++ aarch64-none-elf-g++ aarch64-linux-gnu-g++" -- \
+    -march=armv8-a -mgeneral-regs-only -mstrict-align
+build bhv_riscv64_hs riscv64_hs hs_boot.S hs_main.cpp riscv64-none-elf \
+    "riscv64-unknown-elf-g++ riscv64-elf-g++ riscv64-linux-gnu-g++" -- \
+    -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -mno-relax

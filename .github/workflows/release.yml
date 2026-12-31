@@ -19,6 +19,9 @@ jobs:
           - os: ubuntu-latest
             target: linux-x86_64
             ext: tar.gz
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            ext: tar.gz
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -29,7 +32,10 @@ jobs:
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build bhv
-        run: cmake --build build -j
+        run: cmake --build build -j 4
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
 
       - name: Package release archive
         shell: bash
