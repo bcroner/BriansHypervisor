@@ -486,7 +486,15 @@ char read_next_char_dual() {
     }
 }
 
-volatile uint32_t g_cpus_online = 1;
+// One flag per CPU, each written only by its owner. A shared atomic counter would
+// need the MMU on: exclusive and LSE accesses fault on real CPUs without it.
+volatile uint32_t g_cpu_up[8] = {1};
+
+uint32_t cpus_online() {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < 8; ++i) n += g_cpu_up[i];
+    return n;
+}
 uint64_t g_saved_dtb = 0;
 
 } // namespace
@@ -495,8 +503,7 @@ extern "C" int64_t psci_call(uint64_t fid, uint64_t arg1, uint64_t arg2, uint64_
 extern "C" void secondary_entry();
 
 extern "C" void secondary_main(uint64_t cpu_id) {
-    (void)cpu_id;
-    __atomic_fetch_add(&g_cpus_online, 1u, __ATOMIC_SEQ_CST);
+    if (cpu_id < 8) g_cpu_up[cpu_id] = 1;
 }
 
 extern "C" void guest_main(uint64_t dtb_gpa) {
@@ -514,7 +521,7 @@ extern "C" void guest_main(uint64_t dtb_gpa) {
     console_puts(" BRIANSHYPERVISOR INTERACTIVE GUEST OS   \n");
     console_puts("=========================================\n");
     console_puts("SMP CORES ONLINE: ");
-    console_putc(static_cast<char>('0' + g_cpus_online % 10));
+    console_putc(static_cast<char>('0' + cpus_online()));
     console_puts(" (ARM64 EL1 + PSCI)\n");
     console_puts("HID: LIVE MOUSE CURSOR + GUI KEYBOARD\n");
     console_puts("TYPE 'HELP' OR MOVE/CLICK MOUSE.\n\n");
@@ -554,7 +561,7 @@ extern "C" void guest_main(uint64_t dtb_gpa) {
             console_puts("COMMANDS: HELP | SYSINFO | PING | COLOR | CLEAR | HALT\n");
         } else if (str_eq(line, "SYSINFO")) {
             console_puts("ARCH: ARM64 EL1 | CORES: ");
-            console_putc(static_cast<char>('0' + g_cpus_online % 10));
+            console_putc(static_cast<char>('0' + cpus_online()));
             console_puts(" | DTB: ");
             console_put_hex(g_saved_dtb);
             console_puts("\n");
