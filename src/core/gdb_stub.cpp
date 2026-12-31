@@ -286,6 +286,15 @@ void GdbStub::serve() {
             send_packet("OK");
             detach();
         } else if (resume) {
+            // Other vCPUs may have trapped at the same moment. They have not moved, so
+            // they will simply hit the breakpoint again: forget those reports.
+            struct pollfd p{event_[0], POLLIN, 0};
+            bool gone = false;
+            while (::poll(&p, 1, 0) > 0) {
+                uint8_t cpu = 0;
+                if (::read(event_[0], &cpu, 1) == 1 && cpu == 0xFF) gone = true;
+            }
+            if (gone) notify_exit();
             stopped_.store(false);
             target_.debug_resume(step_cpu);
         } else {
@@ -356,6 +365,7 @@ bool GdbStub::set_breakpoint(uint64_t addr, bool insert) {
         auto gpa = translate_va(target_.debug_mmu(cur_cpu_), mem_, addr);
         if (!gpa || !access(addr, orig.data(), orig.size(), false) ||
             !access(addr, insn.data(), insn.size(), true)) return false;
+        std::lock_guard<std::mutex> lock(bp_mtx_);
         breakpoints_[addr] = {*gpa, orig};
         return true;
     }
@@ -367,8 +377,16 @@ bool GdbStub::set_breakpoint(uint64_t addr, bool insert) {
         std::memcpy(p, orig.data(), orig.size());
         __builtin___clear_cache(reinterpret_cast<char*>(p), reinterpret_cast<char*>(p + orig.size()));
     }
+    std::lock_guard<std::mutex> lock(bp_mtx_);
     breakpoints_.erase(it);
     return true;
+}
+
+bool GdbStub::owns_breakpoint(uint64_t gpa) {
+    std::lock_guard<std::mutex> lock(bp_mtx_);
+    for (const auto& [va, bp] : breakpoints_)
+        if (bp.first == gpa) return true;
+    return false;
 }
 
 void GdbStub::clear_breakpoints() {

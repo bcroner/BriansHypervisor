@@ -1,6 +1,7 @@
 #if defined(__linux__) && defined(__aarch64__)
 #include "bhv/serial.hpp"
 #include "bhv/smp.hpp"
+#include "arm64_exception.hpp"
 #include "kvm_common.hpp"
 #include <cerrno>
 #include <csignal>
@@ -27,6 +28,9 @@ constexpr uint64_t REG_SP_EL0 = core_reg(offsetof(struct kvm_regs, regs.sp));
 constexpr uint64_t REG_PC = core_reg(offsetof(struct kvm_regs, regs.pc));
 constexpr uint64_t REG_PSTATE = core_reg(offsetof(struct kvm_regs, regs.pstate));
 constexpr uint64_t REG_SP_EL1 = core_reg(offsetof(struct kvm_regs, sp_el1));
+constexpr uint64_t VBAR_EL1 = ARM64_SYS_REG(3, 0, 12, 0, 0), ESR_EL1 = ARM64_SYS_REG(3, 0, 5, 2, 0);
+constexpr uint64_t REG_ELR_EL1 = core_reg(offsetof(struct kvm_regs, elr_el1));
+constexpr uint64_t REG_SPSR_EL1 = core_reg(offsetof(struct kvm_regs, spsr));
 constexpr uint64_t PSTATE_IF = 0xC0;
 constexpr uint64_t SCTLR_EL1 = ARM64_SYS_REG(3, 0, 1, 0, 0), TCR_EL1 = ARM64_SYS_REG(3, 0, 2, 0, 2);
 constexpr uint64_t TTBR0_EL1 = ARM64_SYS_REG(3, 0, 2, 0, 0), TTBR1_EL1 = ARM64_SYS_REG(3, 0, 2, 0, 1);
@@ -51,6 +55,7 @@ public:
     bool timer_irq_level() override { return run_->s.regs.device_irq_level & KVM_ARM_DEV_EL1_VTIMER; }
     void set_debug(bool enable, bool step) override;
     void run(VmExit& out) override;
+    void reflect_debug(const VmExit& e) override;
     std::vector<uint8_t> save_state() override;
     void load_state(const std::vector<uint8_t>& blob) override;
 
@@ -195,10 +200,22 @@ void KvmArmVCpu::set_debug(bool enable, bool step) {
 
 void KvmArmVCpu::run(VmExit& out) {
     VCpuBase::run(out);
-    if (step_unmask_ && out.reason == ExitReason::Debug) {
+    if (out.reason != ExitReason::Debug) return;
+    out.data = run_->debug.arch.hsr;
+    out.breakpoint = ((out.data >> 26) & 0x3F) == 0x3C;
+    if (step_unmask_) {
         set(REG_PSTATE, get(REG_PSTATE) & ~step_unmask_);
         step_unmask_ = 0;
     }
+}
+
+void KvmArmVCpu::reflect_debug(const VmExit& e) {
+    auto x = take_el1_sync(get(REG_PC), get(REG_PSTATE), get(VBAR_EL1), get(SCTLR_EL1));
+    set(ESR_EL1, e.data);
+    set(REG_ELR_EL1, x.elr);
+    set(REG_SPSR_EL1, x.spsr);
+    set(REG_PSTATE, x.pstate);
+    set(REG_PC, x.pc);
 }
 
 std::vector<uint8_t> KvmArmVCpu::save_state() {

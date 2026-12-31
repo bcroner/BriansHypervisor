@@ -1004,7 +1004,11 @@ TEST(gdb_protocol) {
     CHECK(ask("vMustReplyEmpty").empty());
     std::string xml = ask("qXfer:features:read:target.xml:0,40");
     CHECK(xml[0] == 'm' && xml.size() == 0x41);
+    CHECK(ask("Z0,40000010,4") == "OK" && stub.owns_breakpoint(RAM + 0x10) && !stub.owns_breakpoint(RAM + 0x14));
+    CHECK(ask("z0,40000010,4") == "OK" && !stub.owns_breakpoint(RAM + 0x10));
+    stub.notify_stop(1);                       // simultaneous trap on another vCPU: must be dropped
     send_pkt("vCont;s:1;c");
+    for (int i = 0; i < 1000 && t.resumed == 0; ++i) usleep(1000);
     stub.notify_stop(0);
     CHECK(recv_pkt() == "T05thread:01;" && t.last_step == 0);
     send_pkt("vCont;c");

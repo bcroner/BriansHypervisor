@@ -36,6 +36,7 @@ struct VmExit {
     uint64_t address = 0;
     uint64_t data = 0;
     uint64_t args[4] = {0};
+    bool breakpoint = false;  // Debug: a breakpoint instruction rather than a completed step
     uint32_t size = 0;
     uint32_t count = 1;       // string I/O repeat count (x86 ports)
     uint8_t* io_data = nullptr;
@@ -88,6 +89,8 @@ public:
     virtual uint64_t ns_until_timer(uint64_t cap) { return cap; }
 
     virtual void set_debug(bool enable, bool single_step) = 0;
+    // The last Debug exit was the guest's own doing: deliver it as the exception it is.
+    virtual void reflect_debug(const VmExit& exit) = 0;
     virtual std::vector<uint8_t> save_state() = 0;
     virtual void load_state(const std::vector<uint8_t>& blob) = 0;
 

@@ -431,6 +431,26 @@ void Vm::handle_exit(uint32_t id, VmExit& e) {
         case ExitReason::Kicked: break;
         case ExitReason::Debug: {
             if (!gdb_) break;
+            bool stepping;
+            {
+                std::lock_guard<std::mutex> lock(mtx_);
+                stepping = run_only_ == static_cast<int>(id);
+            }
+            if (e.breakpoint) {
+                RegState r;
+                MmuState mmu;
+                v.get_regs(r);
+                v.get_mmu(mmu);
+                auto gpa = translate_va(mmu, *ram_, r.pc);
+                // Guests use breakpoint instructions themselves (BUG(), kprobes, self-tests).
+                if (!gpa || !gdb_->owns_breakpoint(*gpa)) {
+                    v.reflect_debug(e);
+                    if (!stepping) break;
+                }
+            } else if (!stepping) {
+                v.reflect_debug(e);
+                break;
+            }
             {
                 std::lock_guard<std::mutex> lock(mtx_);
                 run_only_ = -1;

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,6 +35,8 @@ public:
     void start();                       // begin serving; the VM must already be paused
     void notify_stop(uint32_t cpu);     // a vCPU hit a breakpoint or finished a step
     void notify_exit();
+    // Whether the debugger planted a breakpoint at this guest-physical address. Any thread.
+    bool owns_breakpoint(uint64_t gpa);
     uint16_t port() const { return port_; }
 
 private:
@@ -59,6 +62,7 @@ private:
     uint32_t cur_cpu_ = 0;
     bool no_ack_ = false;
     std::atomic<bool> stopped_{true};    // the VM starts out held at its entry point
+    std::mutex bp_mtx_;                  // breakpoints_ is written by the stub's thread only
     std::map<uint64_t, std::pair<uint64_t, std::vector<uint8_t>>> breakpoints_;  // va -> (gpa, original)
     std::thread thread_;
 };

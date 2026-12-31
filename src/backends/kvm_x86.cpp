@@ -192,6 +192,18 @@ public:
         apply(fd_, KVM_SET_GUEST_DEBUG, d, "KVM_SET_GUEST_DEBUG failed");
     }
 
+    void run(VmExit& out) override {
+        VCpuBase::run(out);
+        if (out.reason == ExitReason::Debug) out.breakpoint = run_->debug.arch.exception == 3;
+    }
+
+    void reflect_debug(const VmExit& e) override {
+        struct kvm_guest_debug d{};
+        d.control = KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_SW_BP |
+                    (e.breakpoint ? KVM_GUESTDBG_INJECT_BP : KVM_GUESTDBG_INJECT_DB);
+        apply(fd_, KVM_SET_GUEST_DEBUG, d, "KVM_SET_GUEST_DEBUG failed");
+    }
+
     std::vector<uint8_t> save_state() override {
         ByteWriter w;
         w.put(query<struct kvm_mp_state>(fd_, KVM_GET_MP_STATE, "KVM_GET_MP_STATE failed"));

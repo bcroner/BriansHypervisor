@@ -67,7 +67,9 @@ jobs:
       - name: Install cross toolchains and QEMU
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-aarch64-linux-gnu g++-riscv64-linux-gnu qemu-system-arm qemu-system-misc
+          sudo apt-get install -y g++-aarch64-linux-gnu g++-riscv64-linux-gnu qemu-system-arm
+          # RISC-V moved to its own package in newer Ubuntu releases.
+          sudo apt-get install -y qemu-system-riscv || sudo apt-get install -y qemu-system-misc
       - name: Boot both bare-metal hypervisors
         run: tests/type1.sh
       - name: Build the sample guest

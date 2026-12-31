@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #if defined(__arm64__)
+#include "arm64_exception.hpp"
 #include "bhv/serial.hpp"
 #include <Hypervisor/Hypervisor.h>
 #include <algorithm>
@@ -68,6 +69,14 @@ public:
     bool timer_irq_level() override;
     uint64_t ns_until_timer(uint64_t cap) override;
     void set_debug(bool enable, bool step) override;
+    void reflect_debug(const VmExit& e) override {
+        auto x = take_el1_sync(get(HV_REG_PC), get(HV_REG_CPSR), get_sys(HV_SYS_REG_VBAR_EL1), get_sys(HV_SYS_REG_SCTLR_EL1));
+        set_sys(HV_SYS_REG_ESR_EL1, e.data);
+        set_sys(HV_SYS_REG_ELR_EL1, x.elr);
+        set_sys(HV_SYS_REG_SPSR_EL1, x.spsr);
+        set(HV_REG_CPSR, x.pstate);
+        set(HV_REG_PC, x.pc);
+    }
     std::vector<uint8_t> save_state() override;
     void load_state(const std::vector<uint8_t>& blob) override;
     void kick() override { hv_vcpus_exit(&vcpu_, 1); }
@@ -235,6 +244,10 @@ void HvfVCpu::run(VmExit& out) {
                 return;
             case 0x3C:   // BRK
                 out.reason = ExitReason::Debug;
+                out.breakpoint = true;
+                out.data = esr;
+                if (step_unmask_) set(HV_REG_CPSR, get(HV_REG_CPSR) & ~step_unmask_);
+                step_unmask_ = 0;
                 return;
             default:
                 out.address = exit_->exception.physical_address;
