@@ -6,3 +6,5 @@ build/
 guests/linux-arm64/
 examples/hello_guest/build/
 build-*/
+corpus/
+crash-*

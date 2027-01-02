@@ -41,6 +41,38 @@ jobs:
           cmake --build build -j 4
           ./build/bhv_tests
 
+  # Coverage-guided fuzzing: a hostile guest against every device model, and
+  # hostile kernel images, snapshots and config files against the parsers.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang with libFuzzer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-rt-dev || true
+      - name: Build
+        run: |
+          cmake -B build-fuzz -DBHV_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-fuzz -j 4 --target fuzz_guest fuzz_files
+      - name: Fuzz the devices as a guest
+        # Root gives the process its own empty network namespace, so the NAT is fuzzed too.
+        run: |
+          python3 tests/fuzz/seeds.py corpus/guest
+          sudo ./build-fuzz/fuzz_guest -max_total_time=300 -timeout=10 -artifact_prefix=crash-guest- corpus/guest
+      - name: Fuzz the file parsers
+        run: |
+          mkdir -p corpus/files
+          ./build-fuzz/fuzz_files -max_total_time=120 -timeout=10 -artifact_prefix=crash-files- corpus/files
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: crash-*
+          if-no-files-found: ignore
+
   # GitHub's x86 runners expose /dev/kvm, so this boots a real Linux guest.
   kvm:
     runs-on: ubuntu-latest

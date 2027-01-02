@@ -10,6 +10,17 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Coverage-guided fuzzing of the device models and file parsers (clang only).
+option(BHV_FUZZ "Build the libFuzzer targets in tests/fuzz" OFF)
+if(BHV_FUZZ)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "BHV_FUZZ needs clang: pass -DCMAKE_CXX_COMPILER=clang++")
+    endif()
+    add_compile_options(-g -O1 -fno-omit-frame-pointer
+        -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=undefined)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
 # Everything except main() and the hypervisor backends, so the tests can link it
 # on machines without virtualization support.
 add_library(bhv_core STATIC
@@ -80,4 +91,12 @@ if(BUILD_TESTING)
     add_executable(bhv_tests tests/unit_tests.cpp)
     target_link_libraries(bhv_tests PRIVATE bhv_core)
     add_test(NAME unit COMMAND bhv_tests)
+endif()
+
+if(BHV_FUZZ)
+    foreach(target fuzz_guest fuzz_files)
+        add_executable(${target} tests/fuzz/${target}.cpp)
+        target_link_libraries(${target} PRIVATE bhv_core)
+        target_link_options(${target} PRIVATE -fsanitize=fuzzer)
+    endforeach()
 endif()

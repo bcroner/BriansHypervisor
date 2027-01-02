@@ -22,7 +22,7 @@ A clean-room, zero-dependency **Type-1 / Type-2 hypervisor** written in C++20, O
 - **Block**: raw images and ISOs; read-only when the file is.
 - **Network**: DHCP, ARP, ping to the gateway, DNS relay and TCP/UDP NAT over ordinary host sockets. No root needed.
 - **Display and input**: 2D display with hardware cursor, keyboard and absolute pointer. Native window on macOS; `--screenshot` everywhere.
-- Every guest-supplied address is bounds-checked, and the devices are fuzzed under AddressSanitizer in CI.
+- Every guest-supplied address is bounds-checked, and CI fuzzes the devices with libFuzzer under AddressSanitizer.
 
 **Snapshots**: pause, save and resume a running VM (`--save-state`, `--load-state`). Zero pages are dropped and the rest is RLE-compressed.
 
@@ -172,6 +172,21 @@ On x86-64, RAM starts at 0 (3 GB at most), the UART is COM1 (`0x3F8`, IRQ 4), an
 | Command | Covers | Needs |
 | :--- | :--- | :--- |
 | `ctest --test-dir build` | GIC, PSCI, VirtIO, NAT, loaders, snapshots, GDB protocol, fuzzing | - |
+| `fuzz_guest`, `fuzz_files` (below) | Devices, GIC and PSCI against a hostile guest; loaders, snapshots and config against hostile files | clang |
 | `tests/kvm_smoke.sh <bhv> <kernel>` | Linux SMP boot, disk, network, snapshot, debugger | `/dev/kvm`, static busybox |
 | `tests/type1.sh` | Both bare-metal hypervisors, optionally with Linux | QEMU, cross toolchains |
 | `scripts/build_guest_test.sh` | BriansSoftwareNet drivers as a guest | ARM64 toolchain |
+
+### Fuzzing
+
+```bash
+cmake -B build-fuzz -DBHV_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++
+cmake --build build-fuzz -j --target fuzz_guest fuzz_files
+python3 tests/fuzz/seeds.py corpus/guest            # one well-formed request of each kind
+sudo ./build-fuzz/fuzz_guest -max_total_time=300 corpus/guest
+mkdir -p corpus/files && ./build-fuzz/fuzz_files -max_total_time=300 corpus/files
+```
+
+`fuzz_guest` includes the network device only when it can move into an empty network namespace (Linux, as root or with user namespaces), because the NAT opens host sockets for whatever the guest sends. Elsewhere it says so and fuzzes the rest. TCP is fuzzed up to the handshake; data on an established connection is covered by the unit tests only.
+
+A crash is written to `crash-*`; run the target with that file as its only argument to reproduce it.
